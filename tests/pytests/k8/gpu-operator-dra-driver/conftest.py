@@ -78,6 +78,11 @@ def pytest_collection_modifyitems(session, config, items):
 
 
 @pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
+@pytest.fixture(scope="session")
 def dra_api_version(environment):
     """
     Detect and validate DRA API version based on Kubernetes version.
@@ -238,7 +243,8 @@ def init_dra_testbed(
         _cleanup_steps()
 
     # Init k8 cluster for DRA testing
-    k8_util.k8_init_cluster(gpu_cluster, [dra_driver_namespace])
+    if not k8_util.k8_init_cluster(gpu_cluster, [dra_driver_namespace]):
+        pytest.fail("k8_init_cluster failed — could not create pull secrets. Aborting session.")
 
     # DRA API version is already checked and cached by dra_api_version fixture
     Logger.info(f"DRA API version validated: {dra_api_version}")
@@ -419,3 +425,18 @@ def dra_driver_install(
     # 2. test_dra_driver_uninstall test (when explicitly run)
     Logger.info("DRA driver installation fixture complete (no auto-cleanup)")
     return
+
+
+def pytest_configure(config):
+    import yaml
+    from pathlib import Path
+    suite_yaml = Path(__file__).parent / "suite.yaml"
+    if suite_yaml.exists():
+        new_res = yaml.safe_load(suite_yaml.read_text()).get("resources", {})
+        _pri = {"required": 2, "optional": 1, "none": 0}
+        existing = getattr(config, '_suite_resources', {})
+        merged = dict(existing)
+        for _k, _v in new_res.items():
+            if _pri.get(_v, 0) > _pri.get(merged.get(_k, "none"), 0):
+                merged[_k] = _v
+        config._suite_resources = merged

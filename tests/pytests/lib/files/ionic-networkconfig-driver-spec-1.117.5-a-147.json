@@ -1,0 +1,10 @@
+{
+    "driver-deployment": "networkconfig",
+    "default-version": "1.117.5-a-147",
+    "alternative-versions": [
+        "1.117.5-a-196"
+    ],
+    "source-image-versions": [
+        "1.117.5-a-147"
+    ]
+}

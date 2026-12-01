@@ -47,6 +47,9 @@ NETWORKCONFIG_NAME = "test-networkconfig"
 METRICS_SERVICE_NAME = "my-metrics-service"
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _deploy_networkconfig(networkconfig_install):
+    pass
 
 
 @pytest.mark.timeout(TEST_TIMEOUT)

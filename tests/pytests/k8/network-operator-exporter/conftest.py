@@ -29,7 +29,37 @@ from datetime import datetime
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 
 
+import pytest
+
+
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('network-operator', {})
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _configure_nic_exporter_artifact(environment):
+    """Override me_artifact for network-operator-exporter tests.
+
+    The root conftest defaults me_artifact to 'exporter', but the
+    network-operator image manifest names the chart 'nic-exporter'.
+    """
+    environment.me_artifact = 'nic-exporter'
+
+
 def pytest_configure(config):
+    import yaml
+    from pathlib import Path
+    suite_yaml = Path(__file__).parent / "suite.yaml"
+    if suite_yaml.exists():
+        new_res = yaml.safe_load(suite_yaml.read_text()).get("resources", {})
+        _pri = {"required": 2, "optional": 1, "none": 0}
+        existing = getattr(config, '_suite_resources', {})
+        merged = dict(existing)
+        for _k, _v in new_res.items():
+            if _pri.get(_v, 0) > _pri.get(merged.get(_k, "none"), 0):
+                merged[_k] = _v
+        config._suite_resources = merged
     """Set up file logging for the entire test session."""
     os.makedirs(LOG_DIR, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

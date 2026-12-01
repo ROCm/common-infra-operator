@@ -577,3 +577,205 @@ def collect_metrics_samples(gpu_cluster, gpu_nodes, exporter_port_map, environme
                             f"Failed to collect all required number of gpuctl-metrics samples for node {node_name}")
     return collected_metrics
 
+
+
+def get_highres_metrics_by_tier(tier, gpu_series=None, deployment_mode=None):
+    """Return metric entries from metrics-support.json with the given highres-tier.
+
+    When gpu_series is provided, only entries supported on that GPU series are
+    returned — same gpu-support filtering as get_supported_metrics(), including
+    exclusion of hypervisor-only entries when deployment_mode != 'hypervisor'.
+
+    Args:
+        tier: one of 'fast', 'slow', 'unavailable', 'none'
+        gpu_series: optional GPU series string (e.g. 'MI300X') to filter by
+        deployment_mode: optional deployment mode ('hypervisor', 'baremetal', etc.)
+    Returns:
+        list of metric entry dicts that have highres-tier == tier
+    """
+    with open('lib/files/metrics-support.json', 'r') as fp:
+        metrics_data = json.load(fp)
+    metrics = [m for m in metrics_data['metrics'] if m.get('highres-tier') == tier]
+    if not gpu_series:
+        return metrics
+    supported = []
+    for entry in metrics:
+        for support in entry.get('gpu-support', []):
+            if gpu_series not in support.get('gpu', []):
+                continue
+            # Exclude hypervisor-only support entries outside hypervisor mode
+            # (mirrors the same logic in get_supported_metrics)
+            if support.get('hypervisor-mode') == 'yes' and deployment_mode != 'hypervisor':
+                continue
+            supported.append(entry)
+            break
+    return supported
+
+
+def get_highres_tolerance(metric_name):
+    """Return the highres-tolerance float for a metric (default 0.10 if not set).
+
+    Args:
+        metric_name: metric name as it appears in metrics-support.json
+    Returns:
+        float tolerance value
+    """
+    with open('lib/files/metrics-support.json', 'r') as fp:
+        metrics_data = json.load(fp)
+    for m in metrics_data['metrics']:
+        if m['name'] == metric_name:
+            return float(m.get('highres-tolerance', 0.10))
+    return 0.10
+
+
+def is_highres_supported(gpu_series):
+    """Return True if amdgpu-features.json has high_resolution=true for the given gpu_series.
+
+    Args:
+        gpu_series: GPU series string, e.g. 'MI300X'
+    Returns:
+        bool
+    """
+    with open('lib/files/amdgpu-features.json', 'r') as fp:
+        features_data = json.load(fp)
+    for dev in features_data['amd-gpu-devs']:
+        if dev.get('series') == gpu_series:
+            return bool(dev.get('features', {}).get('high_resolution', False))
+    return False
+
+
+def collect_host_amd_smi_samples(gpu_cluster, node_name, num_samples, interval, logdir, ctxt_name):
+    """Collect num_samples amd-smi metric --json snapshots from the HOST using
+    k8_util.run_command_on_node() with chroot /host.
+
+    Tries 'amd-smi' first (chroot /host so PATH includes /opt/rocm/bin), then
+    falls back to /opt/rocm/bin/amd-smi if the first attempt fails.
+
+    Returns list of parsed JSON dicts. Returns [] and logs a warning if amd-smi
+    is not found. Also writes raw samples to logdir for debugging.
+
+    Args:
+        gpu_cluster: cluster object used to issue commands via k8_util
+        node_name: Kubernetes node hostname
+        num_samples: number of snapshots to collect
+        interval: sleep interval in seconds between samples
+        logdir: directory path to write raw sample files
+        ctxt_name: label used in output filenames
+    Returns:
+        list of parsed JSON dicts (one per sample), or [] on error
+    """
+    amd_smi_candidates = ['amd-smi', '/opt/rocm/bin/amd-smi']
+    amd_smi_bin = None
+
+    # Probe for a working amd-smi binary on the host
+    for candidate in amd_smi_candidates:
+        probe_cmd = [candidate, 'version']
+        rc, _out = k8_util.run_command_on_node(gpu_cluster, node_name, probe_cmd)
+        if rc == 0:
+            amd_smi_bin = candidate
+            break
+
+    if amd_smi_bin is None:
+        Logger.warning(
+            f"amd-smi not found on host node {node_name} "
+            f"(tried: {amd_smi_candidates}); skipping host metric collection"
+        )
+        return []
+
+    raw_samples = []
+    parsed_samples = []
+    cmd = [amd_smi_bin, 'metric', '--json']
+
+    for idx in range(num_samples):
+        rc, stdout = k8_util.run_command_on_node(gpu_cluster, node_name, cmd)
+        if rc != 0:
+            Logger.error(
+                f"Host amd-smi metric failed on {node_name} "
+                f"(sample {idx+1}/{num_samples}, rc={rc}): {stdout}"
+            )
+        else:
+            # Normalise Python-repr output to valid JSON (same as _collect_amd_smi_output)
+            normalised = (
+                stdout
+                .replace("'", '"')
+                .replace('True', '"True"')
+                .replace('False', '"False"')
+            )
+            raw_samples.append(normalised)
+            try:
+                parsed_samples.append(json.loads(normalised))
+            except json.JSONDecodeError as exc:
+                Logger.warning(
+                    f"Failed to parse amd-smi JSON on {node_name} "
+                    f"(sample {idx+1}/{num_samples}): {exc}"
+                )
+        if idx < num_samples - 1:
+            time.sleep(interval)
+
+    # Write raw samples to logdir for debugging
+    dump_json_samples(raw_samples, os.path.join(logdir, f"{ctxt_name}_{node_name}_host_smi_metrics"))
+
+    return parsed_samples
+
+
+def get_highres_known_zero_metrics(gpu_series=None):
+    """Return set of Prometheus base names that are known-zero at idle in high-res mode.
+
+    These metrics legitimately report zero on a healthy idle GPU and should be
+    excluded from TC-10's persistent-zero assertion.  The set is sourced from
+    metrics-support.json (highres-known-zero-at-idle: true) so there is a single
+    source of truth rather than hardcoded lists in each test module.
+
+    In addition to exact name matches, all metrics whose name starts with
+    'gpu_ecc_' or 'gpu_xgmi_' are implicitly included:
+    - ECC per-block counters are zero when no ECC errors have occurred (healthy node).
+    - XGMI NBR metrics are zero when no active XGMI links exist (single-GPU node).
+
+    Args:
+        gpu_series: optional GPU series string to filter by gpu-support
+    Returns:
+        set of lowercase Prometheus base names (without 'amd_' prefix)
+    """
+    with open('lib/files/metrics-support.json', 'r') as fp:
+        metrics_data = json.load(fp)
+
+    known_zero = set()
+    for m in metrics_data['metrics']:
+        if not m.get('highres-known-zero-at-idle'):
+            continue
+        # Optionally filter by gpu-series support
+        if gpu_series:
+            supported = any(gpu_series in s.get('gpu', [])
+                            for s in m.get('gpu-support', []))
+            if not supported:
+                continue
+        base = m['name'].split(':')[0].lower()
+        known_zero.add(base)
+
+    return known_zero
+
+
+def is_highres_known_zero(metric_name, gpu_series=None, _cache={}):
+    """Return True if metric_name is known to be zero at idle in high-res mode.
+
+    Checks both the metrics-support.json whitelist (via get_highres_known_zero_metrics)
+    and implicit prefix rules for ECC and XGMI metric families.
+
+    Args:
+        metric_name: scraped Prometheus metric name (may have 'amd_' prefix)
+        gpu_series: optional GPU series for support filtering
+    Returns:
+        bool
+    """
+    # Strip optional 'amd_' prefix, lowercase, strip :variant suffix
+    base = metric_name.lower().replace('amd_', '').split(':')[0]
+
+    # Implicit prefix rules — always zero at idle regardless of GPU series
+    if base.startswith('gpu_ecc_') or base.startswith('gpu_xgmi_'):
+        return True
+
+    # Exact whitelist from metrics-support.json (cached per gpu_series)
+    cache_key = gpu_series or '__all__'
+    if cache_key not in _cache:
+        _cache[cache_key] = get_highres_known_zero_metrics(gpu_series)
+    return base in _cache[cache_key]

@@ -1,0 +1,116 @@
+# baseline-gpu-operator-nightly.yaml
+#
+# Seed manifest for gpu-operator nightly CI validation.
+#
+# gpu-operator nightly images are published to docker.io/amdpsdo (not rocm/).
+# This baseline uses amdpsdo/* for all three gpu-operator container images so
+# that gen_image_manifest.py generates correct helm values for nightly builds.
+#
+# KMM and device-plugin remain on rocm/* (released versions, not nightly).
+# DME/DCM entries are unversioned override slots — not used by gpu-operator tests.
+#
+# Override slots (entries with no 'version' field) are filled in by
+# gen_image_manifest.py from the scenario config.
+#
+images:
+  meta:
+    registry:
+      default: docker.io
+    operator: gpu-operator
+    version: v1.5.1
+  k8:
+    driver:
+      key: driver.image
+      kind: container
+
+    gpu-operator:
+      location: repo://rocm.github.io/gpu-operator:gpu-operator-charts
+      kind: helm-chart
+
+    gpu-controller-manager:
+      key: controllerManager.manager.image
+      location: container://<registry>/amdpsdo/gpu-operator
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    gpu-operator-utils:
+      key: commonConfig.utilsContainer
+      location: container://<registry>/amdpsdo/gpu-operator-utils
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    remediation-config-utils:
+      key: remediationWorkflow.configMapImage
+      location: container://<registry>/amdpsdo/gpu-operator-remediation-configmap-util
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    device-metrics-exporter:
+      key: metricsExporter.image
+      location: container://<registry>/rocm/device-metrics-exporter
+      version: v1.5.4
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    test-runner:
+      key: testRunner.image
+      location: container://<registry>/rocm/test-runner
+      version: v1.5.4
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    config-manager:
+      key: configManager.image
+      location: container://<registry>/rocm/device-config-manager
+      version: v1.5.4
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    device-plugin:
+      key: devicePlugin.devicePluginImage
+      location: container://<registry>/rocm/k8s-device-plugin
+      version: latest
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    node-labeller:
+      key: devicePlugin.nodeLabellerImage
+      location: container://<registry>/rocm/k8s-device-plugin
+      version: labeller-latest
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    kmm-controller-manager:
+      key: kmm.controller.manager.image
+      location: container://<registry>/rocm/kernel-module-management-operator
+      version: v1.5.1
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    kmm-controller-manager-worker:
+      key: kmm.controller.manager.env.relatedImageWorker
+      location: container://<registry>/rocm/kernel-module-management-worker
+      version: v1.5.1
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    kmm-controller-manager-image-sign:
+      key: kmm.controller.manager.env.relatedImageSign
+      location: container://<registry>/rocm/kernel-module-management-signimage
+      version: v1.5.1
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    kmm-webhook-server:
+      key: kmm.webhookServer.webhookServer.image
+      location: container://<registry>/rocm/kernel-module-management-webhook-server
+      version: v1.5.1
+      kind: container
+      secret: docker-amdpsdo-auth
+
+    init-container-image:
+      key: commonConfig.initContainerImage
+      location: container://<registry>/busybox
+      version: '1.36'
+      kind: container
+      secret: docker-amdpsdo-auth

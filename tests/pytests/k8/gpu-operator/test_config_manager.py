@@ -72,13 +72,63 @@ import lib.spec_util as spec_util
 import lib.metric_util as metric_util
 import lib.amdgpu as amdgpu_util
 from lib.util import K8Helper
+from lib.framework import TestRunnerFramework
 from kubernetes import client, config, utils
 import test_test_runner
+import lib.cluster_util as cluster_util
 
 Logger = logging.getLogger("k8.test_config_manager")
 LogPrettyPrinter = pprint.PrettyPrinter(indent = 2)
 
 debug_on_failure = K8Helper.triage
+
+
+_UNIFIED_PARTITIONING_TESTS = frozenset([
+    'test_partitioning_no_workload',
+    'test_partitioning_workload',
+    'test_partitioning_invalid_profile',
+])
+
+def pytest_generate_tests(metafunc):
+    """Dynamically parametrize partition profile tests based on detected GPU series.
+
+    Runs at collection time (before any fixture). Detects the GPU series present
+    in the cluster via a debug pod lspci, then derives profiles from amdgpu-features.json.
+    Only applies to the unified partitioning tests; all other tests are unaffected.
+
+    - test_partitioning_no_workload / test_partitioning_workload: positive profiles
+    - test_partitioning_invalid_profile: hardware-unsupported CP_NPS combinations
+
+    If the detected GPU series does not support partitioning (e.g. MI210) or GPU
+    detection fails, a single skip-marked parameter is emitted so the test appears
+    in the report as explicitly skipped with a human-readable reason.
+    """
+    if 'profile' not in metafunc.fixturenames:
+        return
+    if metafunc.function.__name__ not in _UNIFIED_PARTITIONING_TESTS:
+        return
+
+    gpu_series = cluster_util.detect_gpu_series(metafunc.config)
+
+    if metafunc.function.__name__ == 'test_partitioning_invalid_profile':
+        profiles = amdgpu_util.get_negative_partition_profiles_for_series(gpu_series) if gpu_series else []
+        if not gpu_series:
+            reason_prefix = "GPU series could not be detected from cluster"
+        elif not amdgpu_util.get_gpu_features_by_series(gpu_series).get("gpu_partitioning", False):
+            reason_prefix = f"GPU series '{gpu_series}' does not support partitioning"
+        else:
+            reason_prefix = f"No invalid partition profiles defined for '{gpu_series}' in amdgpu-features.json"
+    else:
+        profiles = amdgpu_util.get_partition_profiles_for_series(gpu_series) if gpu_series else []
+        if not gpu_series:
+            reason_prefix = "GPU series could not be detected from cluster"
+        else:
+            reason_prefix = f"GPU series '{gpu_series}' does not support partitioning"
+
+    if profiles:
+        metafunc.parametrize('profile', profiles)
+    else:
+        metafunc.parametrize('profile', [pytest.param(None, marks=pytest.mark.skip(reason=reason_prefix))])
 
 @pytest.fixture(autouse=True, scope="module")
 def skip_module(environment):
@@ -1585,132 +1635,144 @@ def run_partition_test_scenario(gpu_cluster, environment, request, profile, work
     verify_gpu_capacity_status(environment, worker)
 
 @pytest.mark.level2
-@pytest.mark.parametrize("profile", ["QPX_NPS1", "DPX_NPS2", "QPX_NPS2", "DPX_NPS1", "CPX_NPS1", "CPX_NPS2", "SPX_NPS1"])
-def test_partitioning_no_workload_MI350X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    """Test MI350X GPU partitioning without active workloads.
+def test_partitioning_no_workload(gpu_cluster, deviceconfig_install, environment, request, profile):
+    """Test GPU partitioning without active workloads.
 
-    Tests partition profile changes on AMD MI350X GPUs without any GPU workloads
-    running. Verifies that partition changes complete successfully when node is idle.
-
-    Supported Profiles:
-        QPX_NPS1, QPX_NPS2: Quad partition with NPS1/NPS2 memory
-        DPX_NPS1, DPX_NPS2: Dual partition with NPS1/NPS2 memory
-        CPX_NPS1, CPX_NPS2: Compute partition (8 partitions) with NPS1/NPS2
-        SPX_NPS1: Single partition (default)
+    Profiles are derived at collection time from amdgpu-features.json based on
+    the GPU series detected in the cluster, so only relevant profiles are collected
+    and no cases are skipped due to GPU series mismatch.
 
     Args:
         gpu_cluster: Cluster object.
         deviceconfig_install: DeviceConfig CR configuration.
         environment: Test environment.
         request: Pytest request.
-        profile: Partition profile to test.
-
-    Raises:
-        pytest.skip: If cluster doesn't have MI350X GPUs.
+        profile: Partition profile to test (injected by pytest_generate_tests).
     """
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI350X':
-        pytest.skip(f"Testcases specifically designed for MI350X")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = False)
+    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload=False)
 
 @pytest.mark.level2
-@pytest.mark.parametrize("profile", ["QPX_NPS1", "DPX_NPS2", "QPX_NPS2", "DPX_NPS1", "CPX_NPS1", "CPX_NPS2", "SPX_NPS1"])
-def test_partitioning_workload_MI350X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    """Test MI350X GPU partitioning with active GPU workloads.
+def test_partitioning_workload(gpu_cluster, deviceconfig_install, environment, request, profile):
+    """Test GPU partitioning with active GPU workloads.
 
-    Tests partition profile changes on AMD MI350X GPUs while GPU workloads are running.
-    Verifies workload eviction, partition change, and workload rescheduling behavior.
-
-    Expected Behavior:
-        1. Workload starts in Running state before partition change
-        2. Node gets tainted when partition profile label applied
-        3. First workload continues Running (has toleration)
-        4. Second workload stays Pending (no toleration for tainted node)
-        5. After taint removed and partition complete, all workloads Running
+    Profiles are derived at collection time from amdgpu-features.json based on
+    the GPU series detected in the cluster, so only relevant profiles are collected
+    and no cases are skipped due to GPU series mismatch.
 
     Args:
         gpu_cluster: Cluster object.
         deviceconfig_install: DeviceConfig CR configuration.
         environment: Test environment.
         request: Pytest request.
-        profile: Partition profile to test.
-
-    Raises:
-        pytest.skip: If cluster doesn't have MI350X GPUs.
+        profile: Partition profile to test (injected by pytest_generate_tests).
     """
+    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload=True)
+
+
+def run_invalid_profile_test_scenario(gpu_cluster, environment, request, profile):
+    """Core test logic for verifying DCM rejects hardware-unsupported partition profiles.
+
+    Unlike run_partition_test_scenario (which applies a profile and verifies success),
+    this function applies a profile that is syntactically valid but not supported on
+    the hardware, then verifies DCM enters a failure state rather than applying it.
+
+    The DCM failure signature may vary — this function will evolve as DCM behavior
+    is observed on hardware. Initially checks for label state 'failure'.
+
+    Args:
+        gpu_cluster: Cluster object.
+        environment: Test environment.
+        request: Pytest request.
+        profile: Invalid CP_NPS profile string (e.g. 'DPX_NPS4').
+    """
+    global Logger
     gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI350X':
-        pytest.skip(f"Testcases specifically designed for MI350X")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = True)
+    dut_node = gpu_cluster.find_node_by_gpu_series(gpu_series)
+    if not amdgpu_util.supports_config_manager(dut_node.device_id):
+        pytest.skip(f"GPU partitioning not supported for {gpu_series}")
+
+    # Look up with the prefixed key used for unsupported profiles in the check file
+    unsupported_key = f"unsupported-{profile}"
+    file_path = os.path.join(environment.logdir, f"partitioning_check_{gpu_series}_{dut_node.num_gpus}.json")
+    with open(file_path) as fp:
+        profiles = json.load(fp)
+        if not profiles.get("gpu-config-profiles"):
+            pytest.fail(f"check {file_path}, something wrong with the configmap")
+        elif not profiles["gpu-config-profiles"].get(unsupported_key, False):
+            pytest.skip(f"Profile {unsupported_key} not found in {file_path}")
+
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    debug_on_failure(environment, ret_code == 0, "Failed to get GPU nodes")
+    workers = [k8_util.k8_get_node_hostname(n) for n in gpu_nodes]
+
+    PROFILE_LABEL = "dcm.amd.com/gpu-config-profile"
+    STATE_LABEL   = "dcm.amd.com/gpu-config-profile-state"
+
+    def _cleanup():
+        # Clear both profile and state labels so stale failure does not bleed into next case
+        for worker in workers:
+            k8_util.k8_label_node(worker, {PROFILE_LABEL: None, STATE_LABEL: None})
+    request.addfinalizer(_cleanup)
+
+    # Clear any stale state from a previous case before applying the new profile
+    for worker in workers:
+        k8_util.k8_label_node(worker, {STATE_LABEL: None})
+
+    # Apply the invalid profile label — DCM should detect and reject it
+    for worker in workers:
+        ok = k8_util.k8_label_node(worker, {PROFILE_LABEL: profile})
+        debug_on_failure(environment, ok,
+                         f"Failed to apply profile label {profile} to {worker}")
+
+    Logger.info(f"Applied invalid profile {profile}, waiting for DCM to report failure on ALL workers")
+
+    # Wait for DCM to report failure on EVERY worker.
+    # All workers must fail — a single success means an unsupported profile was applied.
+    # NOTE: failure label key/value will be refined based on observed DCM behavior.
+    timeout = 120
+    start = time.time()
+    while time.time() - start < timeout:
+        all_failed = True
+        for worker in workers:
+            labels = k8_util.k8_get_node_labels(worker) or {}
+            state = labels.get(STATE_LABEL, "")
+            Logger.info(f"Worker {worker} DCM state: {state!r}")
+            if state not in ("failure", "error", "failed"):
+                all_failed = False
+                break
+        if all_failed:
+            break
+        time.sleep(10)
+
+    debug_on_failure(environment, all_failed,
+                     f"DCM did not enter failure state on all workers for invalid profile "
+                     f"{profile} on {gpu_series} within {timeout}s — "
+                     f"update failure signature check if needed")
+
 
 @pytest.mark.level2
-@pytest.mark.parametrize("profile", ["DPX_NPS1", "CPX_NPS1", "SPX_NPS1"])
-def test_partitioning_no_workload_MI350P(gpu_cluster, deviceconfig_install, environment, request,
-                                         create_dcm_configmap, profile):
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI350P':
-        pytest.skip(f"Testcases specifically designed for MI350P")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = False)
+def test_partitioning_invalid_profile(gpu_cluster, deviceconfig_install, environment, request, profile):
+    """Verify DCM rejects hardware-unsupported partition profile combinations.
 
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["DPX_NPS1", "CPX_NPS1", "SPX_NPS1"])
-def test_partitioning_workload_MI350P(gpu_cluster, deviceconfig_install, environment, request,
-                                         create_dcm_configmap, profile):
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI350P':
-        pytest.skip(f"Testcases specifically designed for MI350P")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = True)
+    Tests syntactically valid but hardware-unsupported CP_NPS combinations
+    (e.g. DPX_NPS4 on MI300X, QPX_NPS2 on MI300X). Verifies DCM enters a
+    failure state rather than silently applying an invalid configuration.
 
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["QPX_NPS1", "DPX_NPS1", "QPX_NPS4", "CPX_NPS1", "CPX_NPS4", "SPX_NPS1"])
-def test_partitioning_no_workload_MI300X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI300X':
-        pytest.skip(f"Testcases specifically designed for MI300X")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = False)
+    Unlike test_negative_partitioning (which tests malformed inputs like invalid
+    type strings or wrong GPU counts), this test exercises valid-looking profiles
+    that the hardware cannot implement. Always runs without workload.
+    Failure signature will evolve based on observed DCM behavior.
 
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["QPX_NPS1", "DPX_NPS1", "QPX_NPS4", "CPX_NPS1", "CPX_NPS4", "SPX_NPS1"])
-def test_partitioning_workload_MI300X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI300X':
-        pytest.skip(f"Testcases specifically designed for MI300X")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = True)
+    Args:
+        gpu_cluster: Cluster object.
+        deviceconfig_install: DeviceConfig CR configuration.
+        environment: Test environment.
+        request: Pytest request.
+        profile: Invalid CP_NPS profile (injected by pytest_generate_tests from
+                 negative_partition_profiles in amdgpu-features.json).
+    """
+    run_invalid_profile_test_scenario(gpu_cluster, environment, request, profile)
 
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["QPX_NPS1", "DPX_NPS1", "CPX_NPS1", "SPX_NPS1"])
-def test_partitioning_no_workload_MI308X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI308X':
-        pytest.skip(f"Testcases specifically designed for MI308X")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = False)
-
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["QPX_NPS1", "DPX_NPS1", "CPX_NPS1", "SPX_NPS1"])
-def test_partitioning_workload_MI308X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI308X':
-        pytest.skip(f"Testcases specifically designed for MI308X")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = True)
-
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["QPX_NPS1", "DPX_NPS2", "QPX_NPS4", "DPX_NPS1", "CPX_NPS1", "CPX_NPS4", "SPX_NPS1"])
-def test_partitioning_no_workload_MI325X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI325X':
-        pytest.skip(f"Testcases specifically designed for MI325X")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = False)
-
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["QPX_NPS1", "DPX_NPS2", "QPX_NPS4", "DPX_NPS1", "CPX_NPS1", "CPX_NPS4", "SPX_NPS1"])
-def test_partitioning_workload_MI325X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI325X':
-        pytest.skip(f"Testcases specifically designed for MI325X")
-    run_partition_test_scenario(gpu_cluster, environment, request, profile, workload = True)
-
-
-@pytest.mark.skip(reason="test-runner operand is not deployed in DME/DCM-only CI targets")
 @pytest.mark.level23
 @pytest.mark.parametrize("profile", ["DPX_NPS1", "DPX_NPS2"])
 def test_partitioning_test_runner(gpu_cluster, deviceconfig_install, environment, request, images, profile):
@@ -1720,12 +1782,12 @@ def test_partitioning_test_runner(gpu_cluster, deviceconfig_install, environment
     if not series_features.get('gpu_partitioning', False):
         pytest.skip(f"GPU partitioning not supported for {gpu_series}")
 
-    framework = "rvs"
+    framework = TestRunnerFramework.RVS
     recipe = "gst_single"
     configmap = {}
     for node in gpu_nodes:
         worker = k8_util.k8_get_node_hostname(node)
-        test_test_runner.update_test_runner_configmap(recipe, worker, configmap, framework.upper())
+        test_test_runner.update_test_runner_configmap(recipe, worker, configmap, framework)
 
     configmap_name = test_test_runner.create_configmap(request, deviceconfig_install, environment, framework, configmap)
     test_test_runner.update_test_runner_config(deviceconfig_install, environment, framework, configmap_name)
@@ -1824,7 +1886,7 @@ def test_partitioning_test_runner(gpu_cluster, deviceconfig_install, environment
         time.sleep(2)
     debug_on_failure(environment, job_status == "Running",
                      f"job should be in Running state, but found: {job_status}")
-    #no need to wait for completion known behavior
+    #no need to wait for completion GPUOP-520
     verify_logs(environment, [f'Starting iteration 1 of 1 for test: {recipe}'], 'test-runner-manual')
     k8_util.k8_delete_job(namespace, job_name)
 

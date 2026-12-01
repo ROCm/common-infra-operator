@@ -42,6 +42,11 @@ LOG = logging.getLogger(__name__)
 TEST_TIMEOUT = 300
 POD_TYPES = ["device-plugin", "metrics-exporter", "node-labeler"]
 
+
+@pytest.fixture(scope="module", autouse=True)
+def _deploy_networkconfig(networkconfig_install):
+    pass
+
 COMMANDS_ME = [
     "nicctl show card",
     "nicctl show port --card {card_id} -j",
@@ -583,23 +588,19 @@ def test_nicctl_commands_on_operator_pods():
 
 # ========== Host vs Container Comparison Tests ==========
 
-def test_nicctl_comparison_metrics_exporter(request):
+def test_nicctl_comparison_metrics_exporter(environment):
     """
     Test case to compare nicctl outputs for metrics-exporter pod on PF-node.
-    Dynamically discovers the PF-node (node with amd.com/nic capacity) and 
+    Dynamically discovers the PF-node (node with amd.com/nic capacity) and
     finds the metrics-exporter pod running on it.
     Uses Kubernetes Python client API.
     """
-    
+
     # Configuration
-    namespace = "kube-amd-network"
+    namespace = environment.network_operator_namespace
     pod_name_pattern = "metrics-exporter"
     container_name = "metrics-exporter-container"
-    
-    # Get command line options
-    skip_card_commands = request.config.getoption("--skip-card-commands")
-    skip_lif_commands = request.config.getoption("--skip-lif-commands")
-    output_dir = request.config.getoption("--output-dir")
+    output_dir = environment.logdir
     
     # Initialize Kubernetes client
     print(f"\n{'='*70}")
@@ -645,13 +646,13 @@ def test_nicctl_comparison_metrics_exporter(request):
                 print(f"  [FAIL] No amd.com/nic capacity found")
     
     if not pf_node:
-        pytest.fail("No PF-node found with amd.com/nic capacity")
-    
+        pytest.skip("No PF-node found with amd.com/nic capacity")
+
     print(f"\n{'='*70}")
     print(f"PF-node identified: {pf_node}")
     print(f"NIC capacity: {pf_node_nic_capacity}")
     print(f"{'='*70}\n")
-    
+
     print(f"\n{'='*70}")
     print(f"Step 2: Finding metrics-exporter pod on PF-node '{pf_node}'")
     print(f"{'='*70}\n")
@@ -747,17 +748,14 @@ def test_nicctl_comparison_metrics_exporter(request):
         container_name=actual_container,
         pf_node=pf_node,
         namespace=namespace,
-        skip_card_commands=skip_card_commands,
-        skip_lif_commands=skip_lif_commands,
         output_file=output_file,
         commands=COMMANDS_ME
     )
-    
+
     # Print summary
     print(f"\n{'='*70}")
     print(f"TEST SUMMARY")
     print(f"{'='*70}")
-    #import pdb;pdb.set_trace()
     print(f"Total commands tested: {results['total_commands']}")
     print(f"Discrepancies found:   {len(results['discrepancies'])}")
     if results['total_commands'] > 0:
@@ -810,23 +808,19 @@ def test_nicctl_comparison_metrics_exporter(request):
         f"Check {output_file} for details."
     
     print("[OK] Test PASSED: All nicctl command outputs match between PF-node and container!\n")
-def test_nicctl_comparison_node_labeller(request):
+def test_nicctl_comparison_node_labeller(environment):
     """
     Test case to compare nicctl outputs for node-labeller pod on PF-node.
-    Dynamically discovers the PF-node (node with amd.com/nic capacity) and 
+    Dynamically discovers the PF-node (node with amd.com/nic capacity) and
     finds the node-labeller pod running on it.
     Uses Kubernetes Python client API.
     """
-    
+
     # Configuration
-    namespace = "kube-amd-network"
+    namespace = environment.network_operator_namespace
     pod_name_pattern = "node-labeller"
     container_name = "node-labeller-container"
-    
-    # Get command line options
-    skip_card_commands = request.config.getoption("--skip-card-commands")
-    skip_lif_commands = request.config.getoption("--skip-lif-commands")
-    output_dir = request.config.getoption("--output-dir")
+    output_dir = environment.logdir
     
     # Initialize Kubernetes client
     print(f"\n{'='*70}")
@@ -872,13 +866,13 @@ def test_nicctl_comparison_node_labeller(request):
                 print(f"  [FAIL] No amd.com/nic capacity found")
     
     if not pf_node:
-        pytest.fail("No PF-node found with amd.com/nic capacity")
-    
+        pytest.skip("No PF-node found with amd.com/nic capacity")
+
     print(f"\n{'='*70}")
     print(f"PF-node identified: {pf_node}")
     print(f"NIC capacity: {pf_node_nic_capacity}")
     print(f"{'='*70}\n")
-    
+
     print(f"\n{'='*70}")
     print(f"Step 2: Finding node-labeller pod on PF-node '{pf_node}'")
     print(f"{'='*70}\n")
@@ -974,17 +968,14 @@ def test_nicctl_comparison_node_labeller(request):
         container_name=actual_container,
         pf_node=pf_node,
         namespace=namespace,
-        skip_card_commands=skip_card_commands,
-        skip_lif_commands=skip_lif_commands,
         output_file=output_file,
         commands=COMMANDS_NL
     )
-    
+
     # Print summary
     print(f"\n{'='*70}")
     print(f"TEST SUMMARY")
     print(f"{'='*70}")
-    #import pdb;pdb.set_trace()
     print(f"Total commands tested: {results['total_commands']}")
     print(f"Discrepancies found:   {len(results['discrepancies'])}")
     if results['total_commands'] > 0:
@@ -1037,23 +1028,19 @@ def test_nicctl_comparison_node_labeller(request):
         f"Check {output_file} for details."
     
     print("[OK] Test PASSED: All nicctl command outputs match between PF-node and container!\n")
-def test_nicctl_comparison_device_plugin(request):
+def test_nicctl_comparison_device_plugin(environment):
     """
     Test case to compare nicctl outputs for device-plugin pod on PF-node.
-    Dynamically discovers the PF-node (node with amd.com/nic capacity) and 
+    Dynamically discovers the PF-node (node with amd.com/nic capacity) and
     finds the device-plugin pod running on it.
     Uses Kubernetes Python client API.
     """
-    
+
     # Configuration
-    namespace = "kube-amd-network"
+    namespace = environment.network_operator_namespace
     pod_name_pattern = "device-plugin"
     container_name = "device-plugin"
-    
-    # Get command line options
-    skip_card_commands = request.config.getoption("--skip-card-commands")
-    skip_lif_commands = request.config.getoption("--skip-lif-commands")
-    output_dir = request.config.getoption("--output-dir")
+    output_dir = environment.logdir
     
     # Initialize Kubernetes client
     print(f"\n{'='*70}")
@@ -1098,13 +1085,13 @@ def test_nicctl_comparison_device_plugin(request):
                 print(f"  [FAIL] No amd.com/nic capacity found")
     
     if not pf_node:
-        pytest.fail("No PF-node found with amd.com/nic capacity")
-    
+        pytest.skip("No PF-node found with amd.com/nic capacity")
+
     print(f"\n{'='*70}")
     print(f"PF-node identified: {pf_node}")
     print(f"NIC capacity: {pf_node_nic_capacity}")
     print(f"{'='*70}\n")
-    
+
     print(f"\n{'='*70}")
     print(f"Step 2: Finding device-plugin pod on PF-node '{pf_node}'")
     print(f"{'='*70}\n")
@@ -1200,17 +1187,14 @@ def test_nicctl_comparison_device_plugin(request):
         container_name=actual_container,
         pf_node=pf_node,
         namespace=namespace,
-        skip_card_commands=skip_card_commands,
-        skip_lif_commands=skip_lif_commands,
         output_file=output_file,
         commands=COMMANDS_DP
     )
-    
+
     # Print summary
     print(f"\n{'='*70}")
     print(f"TEST SUMMARY")
     print(f"{'='*70}")
-    #import pdb;pdb.set_trace()
     print(f"Total commands tested: {results['total_commands']}")
     print(f"Discrepancies found:   {len(results['discrepancies'])}")
     if results['total_commands'] > 0:

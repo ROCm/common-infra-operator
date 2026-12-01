@@ -30,6 +30,7 @@ from ruamel.yaml import comments
 from ruamel.yaml import scalarstring
 from pathlib import Path
 from collections import defaultdict
+from lib.framework import TestRunnerFramework
 
 Logger = logging.getLogger("lib.specutil")
 yaml = YAML()
@@ -756,11 +757,29 @@ def generate_k8_deviceconfig_cr(gpu_operator_version, spec = {}, skip_sections =
                     utils_container_cfg['imageRegistrySecret'] = {
                         'name' : spec.get('commonConfig.utilsContainer.secret')
                     }
-        if spec.get('remediationWorkflow.configMapImage.secret', None):
+        # Always populate imageRegistrySecrets from any component secrets defined in spec.
+        # This covers initContainerImage (busybox) and all operand pods, preventing
+        # Docker Hub 429 rate-limit failures when pulling without authentication.
+        # Guard: only run if commonConfig is present in the generated spec (some legacy
+        # v1.0/v1.1 templates omit it).
+        if 'commonConfig' in device_config['spec']:
             secrets = device_config['spec']['commonConfig'].setdefault('imageRegistrySecrets', [])
-            secret_name = spec.get('remediationWorkflow.configMapImage.secret')
-            if {'name': secret_name} not in secrets:
-                secrets.append({'name': secret_name})
+            for secret_key in [
+                'remediationWorkflow.configMapImage.secret',   # ANR configmap image
+                'driver.imageRegistrySecret',                  # amdgpu driver
+                'devicePlugin.devicePluginImage.secret',       # device-plugin
+                'devicePlugin.nodeLabellerImage.secret',       # node-labeller
+                'metricsExporter.image.secret',                # metrics-exporter
+                'configManager.image.secret',                  # config-manager
+                'testRunner.image.secret',                     # test-runner (RVS)
+                'testRunnerAgfhc.image.secret',                # test-runner (AGFHC)
+                'draDriver.image.secret',                      # DRA driver
+            ]:
+                secret_name = spec.get(secret_key, None)
+                if secret_name and {'name': secret_name} not in secrets:
+                    secrets.append({'name': secret_name})
+            if not secrets:
+                del device_config['spec']['commonConfig']['imageRegistrySecrets']
     else:
         del device_config['spec']['commonConfig']
 
@@ -895,8 +914,8 @@ def generate_k8_deviceconfig_cr(gpu_operator_version, spec = {}, skip_sections =
     # test-runner
     if 'testRunner' in device_config['spec']:
         if not skip_sections.get('testRunner', False):
-            tr_framework = options.get('test_runner_framework', 'rvs')
-            if tr_framework == "agfhc":
+            tr_framework = TestRunnerFramework.from_string(options.get('test_runner_framework', 'rvs'))
+            if tr_framework == TestRunnerFramework.AGFHC:
                 prefix = 'testRunnerAgfhc'
             else:
                 prefix = 'testRunner'
@@ -1299,3 +1318,179 @@ def build_deviceconfig_cr_template(init_test_config, gpu_nodes, ctxt_name, amdgp
         local_test_config['metadata.name'] = f'devcfg-clusterwide-{sel}'
         test_configs[ctxt_name] = local_test_config
     return test_configs
+
+
+# ---------------------------------------------------------------------------
+# NetworkConfig CR templates and generation
+# ---------------------------------------------------------------------------
+
+network_config_template_default = {
+    'apiVersion'    : 'amd.com/v1alpha1',
+    'kind'          : 'NetworkConfig',
+    'metadata'      : {
+        'name'      : 'test-networkconfig',
+        'namespace' : 'default',
+    },
+    'spec'          : {
+        'commonConfig' : {
+        },
+        'driver' : {
+            'enable'    : False,
+            'blacklist' : True,
+            'imageRegistryTLS' : {
+                'insecure'              : True,
+                'insecureSkipTLSVerify' : True,
+            },
+            'upgradePolicy' : {
+                'enable' : False,
+            },
+        },
+        'devicePlugin' : {
+            'devicePluginImagePullPolicy' : 'Always',
+            'enableNodeLabeller' : True,
+            'nodeLabellerImagePullPolicy' : 'Always',
+            'upgradePolicy' : {
+                'maxUnavailable' : 1,
+                'upgradeStrategy' : 'RollingUpdate',
+            },
+        },
+        'metricsExporter' : {
+            'imagePullPolicy'   : 'Always',
+            'enable'            : True,
+            'nodePort'          : 32501,
+            'port'              : 5001,
+            'serviceType'       : DQ('NodePort'),
+            'hostNetwork'       : True,
+            'rbacConfig' : {
+                'enable'        : False,
+                'disableHttps'  : True,
+            },
+            'upgradePolicy' : {
+                'maxUnavailable' : 1,
+                'upgradeStrategy' : 'RollingUpdate',
+            },
+        },
+        'secondaryNetwork' : {
+            'cniPlugins' : {
+                'enable'            : True,
+                'imagePullPolicy'   : 'Always',
+            },
+        },
+        'configManager' : {
+            'enable'            : False,
+            'imagePullPolicy'   : 'IfNotPresent',
+            'upgradePolicy' : {
+                'maxUnavailable' : 1,
+                'upgradeStrategy' : 'RollingUpdate',
+            },
+        },
+        'testRunner' : {
+            'enable'            : False,
+            'imagePullPolicy'   : 'IfNotPresent',
+            'upgradePolicy' : {
+                'maxUnavailable' : 1,
+                'upgradeStrategy' : 'RollingUpdate',
+            },
+        },
+        'selector' : {
+            'feature.node.kubernetes.io/amd-nic' : DQ('true'),
+        },
+    },
+}
+
+
+network_config_templates = {
+    'v1.0.0'    : network_config_template_default,
+    'v1.0.1'    : network_config_template_default,
+    'v1.1.0'    : network_config_template_default,
+    'v1.2.0'    : network_config_template_default,
+    'v99.99.99' : network_config_template_default,
+}
+
+
+def generate_networkconfig_cr(spec={}):
+    """Generate a NetworkConfig CR dict from a flat spec dict.
+
+    Follows the same convention as generate_k8_deviceconfig_cr: flat keys
+    like ``devicePlugin.devicePluginImage.repository`` are mapped into the
+    nested CR structure.
+    """
+    nc = copy.deepcopy(network_config_template_default)
+    nc['metadata']['name'] = spec.get('metadata.name', 'test-networkconfig')
+    nc['metadata']['namespace'] = spec.get('metadata.namespace', 'default')
+
+    # commonConfig
+    if spec.get('commonConfig.initContainerImage.repository') and spec.get('commonConfig.initContainerImage.version'):
+        nc['spec']['commonConfig']['initContainerImage'] = \
+            f"{spec['commonConfig.initContainerImage.repository']}:{spec['commonConfig.initContainerImage.version']}"
+    if spec.get('commonConfig.utilsContainer.repository') and spec.get('commonConfig.utilsContainer.version'):
+        img = f"{spec['commonConfig.utilsContainer.repository']}:{spec['commonConfig.utilsContainer.version']}"
+        utils_cfg = nc['spec']['commonConfig'].setdefault('utilsContainer', {})
+        utils_cfg['image'] = img
+        if spec.get('commonConfig.utilsContainer.secret'):
+            utils_cfg['imageRegistrySecret'] = {'name': spec['commonConfig.utilsContainer.secret']}
+
+    # devicePlugin
+    if spec.get('devicePlugin.devicePluginImage.repository'):
+        ver = spec.get('devicePlugin.devicePluginImage.version', 'latest')
+        nc['spec']['devicePlugin']['devicePluginImage'] = \
+            f"{spec['devicePlugin.devicePluginImage.repository']}:{ver}"
+    if spec.get('devicePlugin.nodeLabellerImage.repository'):
+        ver = spec.get('devicePlugin.nodeLabellerImage.version', 'latest')
+        nc['spec']['devicePlugin']['nodeLabellerImage'] = \
+            f"{spec['devicePlugin.nodeLabellerImage.repository']}:{ver}"
+    nc['spec']['devicePlugin']['enableNodeLabeller'] = spec.get('devicePlugin.enableNodeLabeller', True)
+    dp_secret = spec.get('devicePlugin.devicePluginImage.secret') or spec.get('devicePlugin.nodeLabellerImage.secret')
+    if dp_secret:
+        nc['spec']['devicePlugin']['imageRegistrySecret'] = {'name': dp_secret}
+
+    # metricsExporter
+    if spec.get('metricsExporter.image.repository'):
+        ver = spec.get('metricsExporter.image.version', 'latest')
+        nc['spec']['metricsExporter']['image'] = \
+            f"{spec['metricsExporter.image.repository']}:{ver}"
+    nc['spec']['metricsExporter']['enable'] = spec.get('metricsExporter.enable', True)
+    if spec.get('metricsExporter.image.secret'):
+        nc['spec']['metricsExporter']['imageRegistrySecret'] = {'name': spec['metricsExporter.image.secret']}
+
+    # secondaryNetwork / cniPlugins
+    if spec.get('cniPlugins.image.repository'):
+        ver = spec.get('cniPlugins.image.version', 'latest')
+        nc['spec']['secondaryNetwork']['cniPlugins']['image'] = \
+            f"{spec['cniPlugins.image.repository']}:{ver}"
+    if spec.get('cniPlugins.image.secret'):
+        nc['spec']['secondaryNetwork']['cniPlugins']['imageRegistrySecret'] = {'name': spec['cniPlugins.image.secret']}
+
+    # driver
+    if spec.get('driver.image.repository'):
+        nc['spec']['driver']['image'] = spec['driver.image.repository']
+    nc['spec']['driver']['enable'] = spec.get('driver.enable', False)
+    nc['spec']['driver']['blacklist'] = spec.get('driver.blacklist', True)
+    if spec.get('driver.version'):
+        nc['spec']['driver']['version'] = spec['driver.version']
+    if spec.get('driver.image.secret'):
+        nc['spec']['driver']['imageRegistrySecret'] = {'name': spec['driver.image.secret']}
+
+    # configManager
+    nc['spec']['configManager']['enable'] = spec.get('configManager.enable', False)
+    if spec.get('configManager.image.repository'):
+        ver = spec.get('configManager.image.version', 'latest')
+        nc['spec']['configManager']['image'] = \
+            f"{spec['configManager.image.repository']}:{ver}"
+    if spec.get('configManager.image.secret'):
+        nc['spec']['configManager']['imageRegistrySecret'] = {'name': spec['configManager.image.secret']}
+
+    # testRunner
+    nc['spec']['testRunner']['enable'] = spec.get('testRunner.enable', False)
+    if spec.get('testRunner.image.repository'):
+        ver = spec.get('testRunner.image.version', 'latest')
+        nc['spec']['testRunner']['image'] = \
+            f"{spec['testRunner.image.repository']}:{ver}"
+    if spec.get('testRunner.image.secret'):
+        nc['spec']['testRunner']['imageRegistrySecret'] = {'name': spec['testRunner.image.secret']}
+
+    # selector
+    if spec.get('selector.field') and spec.get('selector.value'):
+        nc['spec']['selector'] = {spec['selector.field']: spec['selector.value']}
+
+    return nc

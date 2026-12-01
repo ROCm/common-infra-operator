@@ -32,9 +32,11 @@ import lib.k8_util as k8_util
 import lib.spec_util as spec_util
 import lib.metric_util as metric_util
 import lib.amdgpu as amdgpu_util
+import lib.test_runner_util as tr_util
 from lib.util import K8Helper
+from lib.framework import TestRunnerFramework
 
-pytestmark = pytest.mark.skip("test-runner operand is not deployed in DME/DCM-only CI targets")
+#pytestmark = pytest.mark.skip("debugging")
 Logger = logging.getLogger("k8.test_test_runner")
 LogPrettyPrinter = pprint.PrettyPrinter(indent = 2)
 
@@ -161,28 +163,28 @@ def test_framework(request, images, gpu_cluster):
     Returns the framework string ("rvs" or "agfhc") consumed by tests and
     deviceconfig_install.
     """
-    framework = request.param  # "rvs" or "agfhc"
+    framework = TestRunnerFramework.from_string(request.param)
 
     # Gate 1: env var selection (e.g. TEST_RUNNER_FRAMEWORKS=rvs or rvs,agfhc)
     allowed_env = os.environ.get("TEST_RUNNER_FRAMEWORKS", "").strip().lower()
     if allowed_env:
         allowed = {f.strip() for f in allowed_env.split(",") if f.strip()}
-        if framework not in allowed:
+        if framework.lower() not in allowed:
             pytest.skip(
                 f"test_framework={framework!r} excluded by TEST_RUNNER_FRAMEWORKS={allowed_env!r}"
             )
 
     # Gate 2: image manifest presence
-    if framework == "agfhc" and "testRunnerAgfhc.image.repository" not in images:
+    if framework == TestRunnerFramework.AGFHC and "testRunnerAgfhc.image.repository" not in images:
         pytest.skip("AGFHC test-runner image not present in image manifest")
 
-    # Gate 3: hardware support
+    # Gate 3: hardware support (amdgpu-features.json uses lowercase keys)
     if not any(
-        amdgpu_util.get_test_runner_support(node.device_id).get(framework, False)
+        amdgpu_util.get_test_runner_support(node.device_id).get(framework.lower(), False)
         for node in gpu_cluster.cluster_nodes
         if node.device_id
     ):
-        pytest.skip(f"{framework.upper()} test-runner not supported on this cluster")
+        pytest.skip(f"{framework} test-runner not supported on this cluster")
 
     return framework
 
@@ -211,7 +213,7 @@ def deviceconfig_install(test_framework, gpu_cluster, images, gpu_operator_insta
             'devicePlugin.enableNodeLabeller' : False,
             'metricsExporter.enable' : True,
         }
-    if test_framework == "rvs":
+    if test_framework == TestRunnerFramework.RVS:
         test_config['testRunner.enable'] = True
     else:
         test_config['testRunnerAgfhc.enable'] = True
@@ -275,17 +277,17 @@ def deviceconfig_install(test_framework, gpu_cluster, images, gpu_operator_insta
     ]
     failed_testrunner_pods = k8_util.k8_check_pod_running(environment.gpu_operator_namespace, testrunner_pods)
     if not failed_testrunner_pods:
-        if test_framework == "rvs":
+        if test_framework == TestRunnerFramework.RVS:
             K8Helper.capture_testrunner_versions(
                 environment.gpu_operator_namespace,
-                "RVS",
+                test_framework,
                 "testRunner.image",
                 timeout_seconds=30,
             )
         else:
             K8Helper.capture_testrunner_versions(
                 environment.gpu_operator_namespace,
-                "AGFHC",
+                test_framework,
                 "testRunnerAgfhc.image",
                 timeout_seconds=30,
             )
@@ -340,7 +342,7 @@ def test_deviceconfig_test_runner_disable(test_framework, deviceconfig_install, 
     debug_on_failure(environment, (ret_code == 0), "Error while getting gpu-nodes from k8-cluster")
     debug_on_failure(environment, (len(gpu_nodes) > 0), "No nodes with AMD/GPU found in the cluster")
 
-    enable_key = 'testRunner.enable' if test_framework == "rvs" else 'testRunnerAgfhc.enable'
+    enable_key = 'testRunner.enable' if test_framework == TestRunnerFramework.RVS else 'testRunnerAgfhc.enable'
     tr_options = {'test_runner_framework': test_framework}
 
     # disable test-runner
@@ -475,14 +477,14 @@ def update_metrics_exporter_configmap(config_map):
     # SetError gRPC API requires Debug.EnableAPI to be enabled
     config_map.setdefault("CommonConfig", {}).setdefault("Debug", {})["EnableAPI"] = True
 
-def update_test_runner_configmap(recipe, worker, config_map=dict(), framework="RVS", trigger="AUTO_UNHEALTHY_GPU_WATCH"):
+def update_test_runner_configmap(recipe, worker, config_map=dict(), framework=TestRunnerFramework.RVS, trigger="AUTO_UNHEALTHY_GPU_WATCH"):
     testcase = {
                    "Recipe": recipe,
                    "Iterations": 1,
                    "StopOnFailure": True,
                    "TimeoutSeconds": 2400
                }
-    if framework == "AGFHC":
+    if TestRunnerFramework.from_string(framework) == TestRunnerFramework.AGFHC:
         testcase["Framework"] = framework
         testcase["Arguments"] = "--ignore-dmesg,--disable-sysmon"
         #TODO try all supported arguments
@@ -583,9 +585,10 @@ def update_test_runner_config(deviceconfig_install, environment, framework, conf
     framework: "rvs" or "agfhc" (lowercase). Image is already deployed by
     deviceconfig_install; this call only updates the config reference.
     """
+    framework = TestRunnerFramework.from_string(framework)
     tr_options = {'test_runner_framework': framework}
     for spec_name, tcfg in deviceconfig_install.test_cfg_map.items():
-        if framework == "rvs":
+        if framework == TestRunnerFramework.RVS:
             tcfg['testRunner.enable'] = True
             tcfg['testRunner.config'] = configmap_name
         else:
@@ -609,12 +612,12 @@ def test_deviceconfig_unhealthy(request, gpu_cluster, test_framework, deviceconf
     gpu_node = gpu_nodes[0]
     cluster_node = gpu_cluster.find_node_by_ip(k8_util.k8_get_node_address(gpu_node))
     tr_support = amdgpu_util.get_test_runner_support(cluster_node.device_id)
-    if test_framework == "rvs" and recipe not in tr_support.get("rvs_recipes", []):
+    if test_framework == TestRunnerFramework.RVS and recipe not in tr_support.get("rvs_recipes", []):
         if recipe == "iet_stress" and "iet_single" in tr_support.get("rvs_recipes", []):
             recipe = "iet_single"
         else:
             pytest.skip(f"RVS recipe '{recipe}' not supported on {cluster_node.gpu_series}")
-    if test_framework == "agfhc" and recipe not in tr_support.get("agfhc_recipes", []):
+    if test_framework == TestRunnerFramework.AGFHC and recipe not in tr_support.get("agfhc_recipes", []):
         pytest.skip(f"AGFHC recipe '{recipe}' not supported on {cluster_node.gpu_series}")
     worker = k8_util.k8_get_node_hostname(gpu_node)
     init_cap, alloc = k8_util.k8_get_node_gpu_capacity(worker)
@@ -622,15 +625,10 @@ def test_deviceconfig_unhealthy(request, gpu_cluster, test_framework, deviceconf
     before_events = k8_util.k8_get_events(namespace=environment.gpu_operator_namespace)
 
     testrunner_cfg = {}
-    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework.upper())
+    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework)
     testrunner_cm = create_configmap(request, deviceconfig_install, environment, test_framework, testrunner_cfg)
     update_test_runner_config(deviceconfig_install, environment, test_framework, testrunner_cm)
 
-    sample_size = random.randint(1,len(metrics_fields.keys())-1)
-    error_list = random.sample(sorted(metrics_fields.keys()), sample_size)
-    thresholds = []
-    for error in error_list:
-        thresholds.append(metrics_fields.get(error) + random.randint(1,10))
 
     wait_for_pod(environment,
                  namespace,
@@ -638,7 +636,7 @@ def test_deviceconfig_unhealthy(request, gpu_cluster, test_framework, deviceconf
                  "metrics-exporter",
                  "healthy")
 
-    ret_code, _, ret_stderr = k8_util.k8_metrics_error(thresholds, error_list, environment.gpu_operator_namespace)
+    ret_code, _, ret_stderr = tr_util.inject_ecc_errors(environment.gpu_operator_namespace)
     debug_on_failure(environment, ret_code == 0, f"ECC error injection failed: {ret_stderr}")
 
     debug_on_failure(environment, k8_util.k8_get_node_health(worker, namespace) == "unhealthy",
@@ -659,7 +657,7 @@ def test_deviceconfig_unhealthy(request, gpu_cluster, test_framework, deviceconf
     def _cleanup():
         for ctxt in local_workload_ctxts:
             K8Helper.workload_operation(environment, K8Helper.WorkloadOp.STOP_WORKLOAD, **ctxt)
-        k8_util.k8_metrics_error([0] * sample_size, error_list, environment.gpu_operator_namespace)
+        tr_util.restore_ecc_errors(environment.gpu_operator_namespace)
         return
 
     request.addfinalizer(_cleanup)
@@ -687,9 +685,10 @@ def test_deviceconfig_unhealthy(request, gpu_cluster, test_framework, deviceconf
     debug_on_failure(environment, k8_util.k8_get_node_health(worker, namespace) == "unhealthy",
 			      f"result of kubectl describe node $NODE_NAME | grep unhealthy")
 
-    match  = []
-    for i in range(sample_size):
-        match.append(f"unhealthy for ecc field [{error_list[i]}] error crossing threshold {metrics_fields.get(error_list[i])}, current value {thresholds[i]}")
+    match = [
+        f"unhealthy for ecc field [{f}] error crossing threshold 0, current value {tr_util.ECC_INJECT_COUNT}"
+        for f in tr_util.ECC_INJECT_FIELDS
+    ]
     wait_for_pod(environment,
                  namespace,
                  ["metricsclient"],
@@ -699,7 +698,7 @@ def test_deviceconfig_unhealthy(request, gpu_cluster, test_framework, deviceconf
     #TODO figure out later
     #k8_util.k8_untaint_node(worker)
 
-    k8_util.k8_metrics_error([0] * sample_size, error_list, environment.gpu_operator_namespace)
+    tr_util.restore_ecc_errors(environment.gpu_operator_namespace)
 
     verify_logs(environment, [f"all GPUs are healthy"])
 
@@ -721,9 +720,9 @@ def test_workload_running_make_node_unhealthy(request, gpu_cluster, test_framewo
     gpu_node = gpu_nodes[0]
     cluster_node = gpu_cluster.find_node_by_ip(k8_util.k8_get_node_address(gpu_node))
     tr_support = amdgpu_util.get_test_runner_support(cluster_node.device_id)
-    if test_framework == "agfhc" and recipe not in tr_support.get("agfhc_recipes", []):
+    if test_framework == TestRunnerFramework.AGFHC and recipe not in tr_support.get("agfhc_recipes", []):
         pytest.skip(f"AGFHC recipe '{recipe}' not supported on {cluster_node.gpu_series}")
-    if test_framework == "rvs" and recipe not in tr_support.get("rvs_recipes", []):
+    if test_framework == TestRunnerFramework.RVS and recipe not in tr_support.get("rvs_recipes", []):
         pytest.skip(f"RVS recipe '{recipe}' not supported on {cluster_node.gpu_series}")
     worker = k8_util.k8_get_node_hostname(gpu_node)
     init_cap, alloc = k8_util.k8_get_node_gpu_capacity(worker)
@@ -736,15 +735,11 @@ def test_workload_running_make_node_unhealthy(request, gpu_cluster, test_framewo
     ]
 
     testrunner_cfg = {}
-    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework.upper())
+    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework)
     testrunner_cm = create_configmap(request, deviceconfig_install, environment, test_framework, testrunner_cfg)
     update_test_runner_config(deviceconfig_install, environment, test_framework, testrunner_cm)
 
-    sample_size = random.randint(1,len(metrics_fields.keys())-1)
-    error_list = random.sample(sorted(metrics_fields.keys()), sample_size)
-    thresholds = []
-    for error in error_list:
-        thresholds.append(metrics_fields.get(error) + random.randint(1,10))
+
 
     Logger.info(f"This workload should get created while GPU is healthy")
     local_workload_ctxts = []
@@ -768,14 +763,14 @@ def test_workload_running_make_node_unhealthy(request, gpu_cluster, test_framewo
     def _cleanup():
         for ctxt in local_workload_ctxts:
             K8Helper.workload_operation(environment, K8Helper.WorkloadOp.STOP_WORKLOAD, **ctxt)
-        k8_util.k8_metrics_error([0] * sample_size, error_list, environment.gpu_operator_namespace)
+        tr_util.restore_ecc_errors(environment.gpu_operator_namespace)
         return
     request.addfinalizer(_cleanup)
 
     after_events = k8_util.k8_get_events(namespace=environment.gpu_operator_namespace)
     verify_events(environment, before_events, after_events)
 
-    ret_code, _, ret_stderr = k8_util.k8_metrics_error(thresholds, error_list, environment.gpu_operator_namespace)
+    ret_code, _, ret_stderr = tr_util.inject_ecc_errors(environment.gpu_operator_namespace)
     debug_on_failure(environment, ret_code == 0, f"ECC error injection failed: {ret_stderr}")
 
     verify_gpu_capacity_status(environment, worker, expected_unhealthy=1)
@@ -794,9 +789,10 @@ def test_workload_running_make_node_unhealthy(request, gpu_cluster, test_framewo
                  wl_name)
     debug_on_failure(environment, k8_util.k8_get_node_health(worker, namespace) == "unhealthy",
                               f"result of kubectl describe node $NODE_NAME | grep unhealthy")
-    match = []
-    for i in range(sample_size):
-        match.append(f"unhealthy for ecc field [{error_list[i]}] error crossing threshold {metrics_fields.get(error_list[i])}, current value {thresholds[i]}")
+    match = [
+        f"unhealthy for ecc field [{f}] error crossing threshold 0, current value {tr_util.ECC_INJECT_COUNT}"
+        for f in tr_util.ECC_INJECT_FIELDS
+    ]
     wait_for_pod(environment,
                  namespace,
                  ["metricsclient"],
@@ -827,9 +823,9 @@ def test_update_metric_exporter_and_test_runner(request, gpu_cluster, test_frame
     gpu_node = gpu_nodes[0]
     cluster_node = gpu_cluster.find_node_by_ip(k8_util.k8_get_node_address(gpu_node))
     tr_support = amdgpu_util.get_test_runner_support(cluster_node.device_id)
-    if test_framework == "agfhc" and recipe not in tr_support.get("agfhc_recipes", []):
+    if test_framework == TestRunnerFramework.AGFHC and recipe not in tr_support.get("agfhc_recipes", []):
         pytest.skip(f"AGFHC recipe '{recipe}' not supported on {cluster_node.gpu_series}")
-    if test_framework == "rvs" and recipe not in tr_support.get("rvs_recipes", []):
+    if test_framework == TestRunnerFramework.RVS and recipe not in tr_support.get("rvs_recipes", []):
         pytest.skip(f"RVS recipe '{recipe}' not supported on {cluster_node.gpu_series}")
     before_events = k8_util.k8_get_events(namespace=environment.gpu_operator_namespace)
     worker = k8_util.k8_get_node_hostname(gpu_node)
@@ -845,7 +841,7 @@ def test_update_metric_exporter_and_test_runner(request, gpu_cluster, test_frame
     debug_on_failure(environment, (not failed_pods), f"One or more pods are not ready - {failed_pods}")
 
     testrunner_cfg = {}
-    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework.upper())
+    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework)
     testrunner_cm = create_configmap(request, deviceconfig_install, environment, test_framework, testrunner_cfg)
     update_test_runner_config(deviceconfig_install, environment, test_framework, testrunner_cm)
 
@@ -947,12 +943,12 @@ def test_manual_job(request, gpu_cluster, test_framework, deviceconfig_install, 
     gpu_node = gpu_nodes[0]
     cluster_node = gpu_cluster.find_node_by_ip(k8_util.k8_get_node_address(gpu_node))
     tr_support = amdgpu_util.get_test_runner_support(cluster_node.device_id)
-    if test_framework == "rvs" and recipe not in tr_support.get("rvs_recipes", []):
+    if test_framework == TestRunnerFramework.RVS and recipe not in tr_support.get("rvs_recipes", []):
         if recipe == "iet_stress" and "iet_single" in tr_support.get("rvs_recipes", []):
             recipe = "iet_single"
         else:
             pytest.skip(f"RVS recipe '{recipe}' not supported on {cluster_node.gpu_series}")
-    if test_framework == "agfhc" and recipe not in tr_support.get("agfhc_recipes", []):
+    if test_framework == TestRunnerFramework.AGFHC and recipe not in tr_support.get("agfhc_recipes", []):
         pytest.skip(f"AGFHC recipe '{recipe}' not supported on {cluster_node.gpu_series}")
     before_events = k8_util.k8_get_events(namespace=environment.gpu_operator_namespace)
     worker = k8_util.k8_get_node_hostname(gpu_node)
@@ -960,7 +956,7 @@ def test_manual_job(request, gpu_cluster, test_framework, deviceconfig_install, 
     trigger = "MANUAL"
 
     testrunner_cfg = {}
-    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework.upper(), trigger)
+    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework, trigger)
     testrunner_cm = create_configmap(request, deviceconfig_install, environment, test_framework, testrunner_cfg)
     update_test_runner_config(deviceconfig_install, environment, test_framework, testrunner_cm)
 
@@ -1106,7 +1102,7 @@ def test_manual_job(request, gpu_cluster, test_framework, deviceconfig_install, 
                                       worker,
                                       sa_name,
                                       job_name,
-                                      test_framework.upper(),
+                                      test_framework,
                                       healthy,
                                       schedule,
                                       (datetime.datetime.utcnow().minute + 2) % 60)
@@ -1166,12 +1162,12 @@ def test_pre_job(request, gpu_cluster, test_framework, deviceconfig_install, env
     gpu_node = gpu_nodes[0]
     cluster_node = gpu_cluster.find_node_by_ip(k8_util.k8_get_node_address(gpu_node))
     tr_support = amdgpu_util.get_test_runner_support(cluster_node.device_id)
-    if test_framework == "rvs" and recipe not in tr_support.get("rvs_recipes", []):
+    if test_framework == TestRunnerFramework.RVS and recipe not in tr_support.get("rvs_recipes", []):
         if recipe == "iet_stress" and "iet_single" in tr_support.get("rvs_recipes", []):
             recipe = "iet_single"
         else:
             pytest.skip(f"RVS recipe '{recipe}' not supported on {cluster_node.gpu_series}")
-    if test_framework == "agfhc" and recipe not in tr_support.get("agfhc_recipes", []):
+    if test_framework == TestRunnerFramework.AGFHC and recipe not in tr_support.get("agfhc_recipes", []):
         pytest.skip(f"AGFHC recipe '{recipe}' not supported on {cluster_node.gpu_series}")
 
     worker = k8_util.k8_get_node_hostname(gpu_node)
@@ -1185,7 +1181,7 @@ def test_pre_job(request, gpu_cluster, test_framework, deviceconfig_install, env
     trigger = "PRE_START_JOB_CHECK"
 
     testrunner_cfg = {}
-    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework.upper(), trigger)
+    update_test_runner_configmap(recipe, worker, testrunner_cfg, test_framework, trigger)
     testrunner_cm = create_configmap(request, deviceconfig_install, environment, test_framework, testrunner_cfg)
     update_test_runner_config(deviceconfig_install, environment, test_framework, testrunner_cm)
 
@@ -1280,23 +1276,17 @@ def test_pre_job(request, gpu_cluster, test_framework, deviceconfig_install, env
                  "healthy")
 
     if not healthy:
-        sample_size = random.randint(1,len(metrics_fields.keys())-1)
-        error_list = random.sample(sorted(metrics_fields.keys()), sample_size)
-        thresholds = []
         def _cleanup():
-            k8_util.k8_metrics_error([0] * sample_size, error_list, namespace)
-            return
+            tr_util.restore_ecc_errors(namespace)
         request.addfinalizer(_cleanup)
-        _cleanup()
-        for error in error_list:
-            thresholds.append(metrics_fields.get(error) + random.randint(1,10))
-        ret_code, _, ret_stderr = k8_util.k8_metrics_error(thresholds, error_list, namespace)
+        _cleanup()  # clear any stale errors first
+        ret_code, _, ret_stderr = tr_util.inject_ecc_errors(namespace)
         debug_on_failure(environment, ret_code == 0, f"ECC error injection failed: {ret_stderr}")
         time.sleep(30)
         debug_on_failure(environment, k8_util.k8_get_node_health(worker, namespace) == "unhealthy",
                              f"result of kubectl describe node $NODE_NAME | grep unhealthy")
 
-    k8_util.k8_create_pre_test_runner_job(namespace, images, sa_name, deployment_name, worker, test_framework.upper(), init_cap)
+    k8_util.k8_create_pre_test_runner_job(namespace, images, sa_name, deployment_name, worker, test_framework, init_cap)
     time.sleep(10)
 
     deployment = k8_util.k8_get_deployment(namespace, deployment_name)

@@ -32,6 +32,11 @@ def pytest_html_report_title(report):
     report.title = "AMD SR-IOV Exporter Docker Container Validation Test Results"
 
 
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
 _CONTAINER_NAME = "sriov-metrics-exporter"
 _METRICS_PORT   = 5000
 _CONFIG_DIR     = "/tmp/sriov-metrics"

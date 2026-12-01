@@ -39,6 +39,11 @@ from lib.util import K8Helper
 Logger = logging.getLogger("standalone.debian.conftest")
 
 
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
 def pytest_html_report_title(report):
     report.title = "AMD Exporter Debian Package Validation Test Results"
 

@@ -108,6 +108,11 @@ CONFIGMAP_TEMPLATE_PATH = os.path.join(os.path.dirname(__file__), "configmap.yam
 CONFIG_NIC_JSON_PATH = os.path.join(os.path.dirname(__file__), "config-nic.json")
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _deploy_networkconfig(networkconfig_install):
+    pass
+
+
 @pytest.mark.timeout(TEST_TIMEOUT)
 def test_all_pods_running():
     v1 = k8s_client.CoreV1Api()

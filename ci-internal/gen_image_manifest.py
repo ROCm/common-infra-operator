@@ -15,22 +15,22 @@ debs from CloudFront, and writes a complete manifest for pytest --image-manifest
 
 Two modes:
   - nightly:     auto-detects latest date from CloudFront, or uses --date override.
-                 Tag format: {version}-{rocm_version}a{date}
+                 Tag format (rocm scheme):   {version}-{rocm_version}a{date}
+                 Tag format (simple scheme): {version}-{date}  (ROCm-agnostic, e.g. gpu-operator)
   - pre-release: auto-detects latest RC + build number from CloudFront (matching
-                 version + rocm_version), uses an image_tag pin in the scenario,
-                 or uses --tag for one exact CloudFront build on every override.
+                 version + rocm_version), or uses explicit image_tag pin.
                  Tag format: {version}-{rocm_version}rc{N}-{build}
 
 Usage:
   python3 ci-internal/gen_image_manifest.py ci-internal/nightly-dme-dcm.yaml
   python3 ci-internal/gen_image_manifest.py ci-internal/nightly-dme-dcm.yaml --date 20260923
   python3 ci-internal/gen_image_manifest.py ci-internal/prerelease-10.1.0.yaml
-  python3 ci-internal/gen_image_manifest.py ci-internal/prerelease-dme-dcm.yaml --tag v1.5.3-10.1.0rc3-1
   python3 ci-internal/gen_image_manifest.py ci-internal/prerelease-10.1.0.yaml --dry-run
 """
 
 import argparse
 import copy
+import json
 import os
 import re
 import sys
@@ -54,6 +54,7 @@ PULL_SECRET = "docker-amdpsdo-auth"
 COMPONENT_CATALOG = {
     "dme": {
         "s3_prefix": "device-metrics-exporter",
+        "versioning": "rocm",
         "containers": {
             "device-metrics-exporter": {
                 "targets": ["k8", "openshift", "standalone"],
@@ -92,9 +93,39 @@ COMPONENT_CATALOG = {
     },
     "dcm": {
         "s3_prefix": "device-config-manager",
+        "versioning": "rocm",
         "containers": {
             "config-manager": {
                 "targets": ["k8", "openshift"],
+            },
+        },
+    },
+    # gpu-operator is ROCm-agnostic: nightly tag format is {version}-{date},
+    # no rocm_version component.  versioning="simple" selects this path.
+    "gpu-operator": {
+        "s3_prefix": "gpu-operator",
+        "versioning": "simple",
+        "containers": {
+            "gpu-controller-manager": {
+                "targets": ["k8"],
+            },
+            "gpu-operator-utils": {
+                "targets": ["k8", "openshift"],
+            },
+            "remediation-config-utils": {
+                "targets": ["k8", "openshift"],
+            },
+        },
+        "helm_charts": {
+            "gpu-operator": {
+                "filename_template": "gpu-operator-helm-k8s-{tag}.tgz",
+                "targets": ["k8"],
+            },
+        },
+        "olm_bundles": {
+            "gpu-operator": {
+                "filename_template": "gpu-operator-olm-bundle-{tag}.tar.gz",
+                "targets": ["openshift"],
             },
         },
     },
@@ -165,25 +196,16 @@ def _resolve_nightly_date(s3_prefix, comp):
 def _resolve_prerelease_tag(s3_prefix, version, rocm_version, comp):
     """Auto-detect the latest pre-release tag matching version and rocm_version.
 
-    Matches two folder formats:
-      GA:  v1.5.3-10.1.0-1        (no rc, just build number)
-      RC:  v1.5.3-10.1.0rc2-2     (rc number + build number)
-
-    GA always takes priority over any RC. Within GA or RC, picks the
-    highest build number (and for RC, highest rc number first).
+    Folders look like: v1.5.3-10.1.0-1 (GA) or v1.5.3-10.1.0rc2-2 (RC).
+    GA takes priority over any RC; within each tier picks the highest build number.
     Dies if no matching folder is found.
     """
     print(f"  Auto-detecting latest pre-release for {comp} "
           f"({version}-{rocm_version}*)...", file=sys.stderr)
-    prefix = f"{s3_prefix}/pre-release/"
-    entries = _s3_list_prefixes(prefix)
+    entries = _s3_list_prefixes(f"{s3_prefix}/pre-release/")
 
-    ga_pat = re.compile(
-        rf"^{re.escape(version)}-{re.escape(rocm_version)}-(\d+)$"
-    )
-    rc_pat = re.compile(
-        rf"^{re.escape(version)}-{re.escape(rocm_version)}rc(\d+)-(\d+)$"
-    )
+    ga_pat = re.compile(rf"^{re.escape(version)}-{re.escape(rocm_version)}-(\d+)$")
+    rc_pat = re.compile(rf"^{re.escape(version)}-{re.escape(rocm_version)}rc(\d+)-(\d+)$")
 
     # GA takes priority over any RC
     ga = [e for e in entries if ga_pat.match(e)]
@@ -239,17 +261,24 @@ def load_config(config_path):
                 f"Valid: {list(COMPONENT_CATALOG)}")
 
     if config["mode"] == "nightly" and "rocm_version" not in config:
-        die(f"{path}: nightly mode requires 'rocm_version'")
+        # rocm_version is only required when at least one override component
+        # uses the default (rocm) versioning scheme.  Components with
+        # versioning="simple" (e.g. gpu-operator) embed only the date.
+        needs_rocm = any(
+            COMPONENT_CATALOG[comp].get("versioning", "rocm") != "simple"
+            for comp in config["overrides"]
+        )
+        if needs_rocm:
+            die(f"{path}: nightly mode requires 'rocm_version' for components "
+                f"that use the rocm versioning scheme")
 
     if config["mode"] == "pre-release":
-        for comp, comp_cfg in list(config["overrides"].items()):
-            if comp_cfg is None:
-                config["overrides"][comp] = {}
-                comp_cfg = {}
-            if not isinstance(comp_cfg, dict):
-                die(f"{path}: pre-release override for '{comp}' must be a mapping")
+        for comp, comp_cfg in config["overrides"].items():
             has_tag = "image_tag" in comp_cfg
             has_version = "version" in comp_cfg
+            if not has_tag and not has_version:
+                die(f"{path}: pre-release override for '{comp}' must have "
+                    f"either 'image_tag' (pin) or 'version' (auto-detect)")
             if has_version and not has_tag and "rocm_version" not in config:
                 die(f"{path}: pre-release auto-detect for '{comp}' requires "
                     f"'rocm_version' at the top level")
@@ -277,39 +306,37 @@ def load_baseline(config, ci_internal_dir):
     return copy.deepcopy(baseline)
 
 
-def resolve_tags(config, date_override=None, tag_override=None):
+def resolve_tags(config, date_override=None):
     """Resolve image_tag for each override component.
 
     Returns dict mapping component name to its resolved tag string.
 
     Nightly: auto-detects latest date per component from CloudFront if no date provided.
-    Pre-release: --tag wins, then image_tag in the scenario, then CloudFront auto-detect.
+    Pre-release: auto-detects latest RC + build from CloudFront if no image_tag provided.
     """
     mode = config["mode"]
     tags = {}
     pinned_date = date_override or config.get("date") if mode == "nightly" else None
 
     for comp, comp_cfg in config["overrides"].items():
-        comp_cfg = comp_cfg or {}
         s3_prefix = COMPONENT_CATALOG[comp]["s3_prefix"]
 
         if mode == "pre-release":
-            if tag_override:
-                tags[comp] = tag_override
-            elif "image_tag" in comp_cfg:
+            if "image_tag" in comp_cfg:
                 tags[comp] = comp_cfg["image_tag"]
-            elif "version" in comp_cfg:
+            else:
                 tags[comp] = _resolve_prerelease_tag(
                     s3_prefix, comp_cfg["version"], config["rocm_version"], comp)
-            else:
-                die(f"pre-release override for '{comp}' needs --tag, "
-                    f"image_tag, or version")
 
         else:  # nightly
             if "version" not in comp_cfg:
                 die(f"nightly override for '{comp}' must have 'version'")
             date = pinned_date or _resolve_nightly_date(s3_prefix, comp)
-            tags[comp] = f"{comp_cfg['version']}-{config['rocm_version']}a{date}"
+            if COMPONENT_CATALOG[comp].get("versioning") == "simple":
+                # e.g. gpu-operator: v1.5.3-20261127 (no rocm_version)
+                tags[comp] = f"{comp_cfg['version']}-{date}"
+            else:
+                tags[comp] = f"{comp_cfg['version']}-{config['rocm_version']}a{date}"
 
     return tags
 
@@ -318,8 +345,9 @@ def _s3_directory(s3_prefix, mode, tag, date=None):
     """Build the S3 directory path for a component's artifacts."""
     if mode == "nightly":
         if not date:
-            # extract date from tag: v1.5.3-10.2.0a20260923 → 20260923
-            date = tag.rsplit("a", 1)[-1] if "a" in tag else ""
+            # rocm scheme: v1.5.3-10.2.0a20260923 → 20260923
+            # simple scheme: v0.0.1-20261127 → 20261127
+            date = tag.rsplit("a", 1)[-1] if "a" in tag else tag.rsplit("-", 1)[-1]
         return f"{s3_prefix}/nightly/{date}"
     else:
         return f"{s3_prefix}/pre-release/{tag}"
@@ -349,16 +377,17 @@ def download_artifacts(config, tags, download_dir, dry_run=False):
             filename = art_cfg["filename_template"].format(tag=tag)
             url = f"{CLOUDFRONT_BASE}/{s3_dir}/{filename}"
             local_path = os.path.join(download_dir, filename)
+            dk = f"helm:{art_key}"
 
             if dry_run:
                 print(f"  [dry-run] would download: {url}", file=sys.stderr)
-                downloads[art_key] = filename
+                downloads[dk] = filename
                 continue
 
             if not _download_file(url, local_path):
                 failures.append(f"{art_key}: {url}")
             else:
-                downloads[art_key] = filename
+                downloads[dk] = filename
 
         for art_key, art_cfg in catalog.get("debs", {}).items():
             if target not in art_cfg["targets"]:
@@ -366,16 +395,35 @@ def download_artifacts(config, tags, download_dir, dry_run=False):
             filename = art_cfg["filename_template"].format(tag=tag)
             url = f"{CLOUDFRONT_BASE}/{s3_dir}/{filename}"
             local_path = os.path.join(download_dir, filename)
+            dk = f"deb:{art_key}"
 
             if dry_run:
                 print(f"  [dry-run] would download: {url}", file=sys.stderr)
-                downloads[art_key] = filename
+                downloads[dk] = filename
                 continue
 
             if not _download_file(url, local_path):
                 failures.append(f"{art_key}: {url}")
             else:
-                downloads[art_key] = filename
+                downloads[dk] = filename
+
+        for art_key, art_cfg in catalog.get("olm_bundles", {}).items():
+            if target not in art_cfg["targets"]:
+                continue
+            filename = art_cfg["filename_template"].format(tag=tag)
+            url = f"{CLOUDFRONT_BASE}/{s3_dir}/{filename}"
+            local_path = os.path.join(download_dir, filename)
+            dk = f"olm:{art_key}"
+
+            if dry_run:
+                print(f"  [dry-run] would download: {url}", file=sys.stderr)
+                downloads[dk] = filename
+                continue
+
+            if not _download_file(url, local_path):
+                failures.append(f"{art_key}: {url}")
+            else:
+                downloads[dk] = filename
 
     if failures:
         print(f"\nerror: {len(failures)} download(s) failed:", file=sys.stderr)
@@ -412,10 +460,22 @@ def _download_file(url, local_path, retries=3, backoff=5):
                 return False
 
 
-def merge_and_write(baseline, config, tags, downloads, output_path):
+def merge_and_write(baseline, config, tags, downloads, output_path, registries=None):
     """Merge override versions into baseline and write the output manifest."""
     target = config["target"]
     target_entries = baseline["images"][target]
+
+    # Apply driver registry from registries.json (run_sanity.sh generates this).
+    # For OpenShift the driver location is hardcoded in the baseline to the internal
+    # registry and must not be overridden.
+    if target != "openshift" and registries and os.path.exists(registries):
+        with open(registries) as f:
+            reg_info = json.load(f)
+        driver_registry = reg_info.get("driver-registry", {}).get("value")
+        if driver_registry and "driver" in target_entries:
+            if "location" not in target_entries["driver"]:
+                target_entries["driver"]["location"] = f"container://{driver_registry}/amdgpu_kmod"
+                print(f"  driver registry: {driver_registry}", file=sys.stderr)
 
     for comp, tag in tags.items():
         catalog = COMPONENT_CATALOG[comp]
@@ -433,7 +493,7 @@ def merge_and_write(baseline, config, tags, downloads, output_path):
         for art_key, art_cfg in catalog.get("helm_charts", {}).items():
             if target not in art_cfg["targets"]:
                 continue
-            filename = downloads.get(art_key)
+            filename = downloads.get(f"helm:{art_key}")
             if not filename:
                 continue
             target_entries[art_key] = {
@@ -446,7 +506,7 @@ def merge_and_write(baseline, config, tags, downloads, output_path):
         for art_key, art_cfg in catalog.get("debs", {}).items():
             if target not in art_cfg["targets"]:
                 continue
-            filename = downloads.get(art_key)
+            filename = downloads.get(f"deb:{art_key}")
             if not filename:
                 continue
             target_entries[art_key] = {
@@ -455,18 +515,33 @@ def merge_and_write(baseline, config, tags, downloads, output_path):
                 "kind": "debian",
             }
 
-    # Baseline keeps an unfilled driver slot (kind container, no location).
-    # Pytest requires location on every container entry, so omit those slots.
-    for name, entry in list(target_entries.items()):
-        if isinstance(entry, dict) and entry.get("kind") == "container" and not entry.get("location"):
-            print(f"  omitting {name}: container entry has no location", file=sys.stderr)
-            del target_entries[name]
+        # Add/update OLM bundle entries (OpenShift only).
+        # Replaces the baseline olm-subscription entry with a local bundle so
+        # nightly builds are installed via a custom CatalogSource rather than
+        # the certified-operators channel.
+        for art_key, art_cfg in catalog.get("olm_bundles", {}).items():
+            if target not in art_cfg["targets"]:
+                continue
+            filename = downloads.get(f"olm:{art_key}")
+            if not filename:
+                continue
+            target_entries[art_key] = {
+                "location": f"file://downloads/{filename}",
+                "version": tag,
+                "kind": "olm-bundle",
+            }
 
-    # Strip non-target sections — output only meta + the selected target
+    # Strip non-target sections — output only meta + the selected target.
+    # Wrap entries under the operator-name key so the output matches the nested
+    # format expected by manifest_util.py and validate_manifest.py:
+    #   images.<target>.<op_name>.<entry_name>
+    op_name = baseline["images"]["meta"].get("operator", "gpu-operator")
     manifest = {
         "images": {
             "meta": baseline["images"]["meta"],
-            target: target_entries,
+            target: {
+                op_name: target_entries,
+            },
         }
     }
 
@@ -504,11 +579,6 @@ def parse_args():
         help="Override date for nightly mode (YYYYMMDD, default: today UTC)",
     )
     parser.add_argument(
-        "--tag",
-        help="Exact CloudFront tag for every pre-release override "
-             "(e.g. v1.5.3-10.1.0rc3-1). Skips latest-RC auto-detect.",
-    )
-    parser.add_argument(
         "--output", "-o",
         help="Output manifest path (default: tests/pytests/images.yaml)",
     )
@@ -524,6 +594,11 @@ def parse_args():
     parser.add_argument(
         "--repo-root",
         help="Repository root directory (default: auto-detect from script location)",
+    )
+    parser.add_argument(
+        "--registries",
+        default=None,
+        help="Path to registries.json (for driver registry location)",
     )
     return parser.parse_args()
 
@@ -552,15 +627,13 @@ def main():
 
     if args.date and config["mode"] != "nightly":
         die("--date is only valid for nightly mode")
-    if args.tag and config["mode"] != "pre-release":
-        die("--tag is only valid for pre-release mode")
 
     # Apply CLI date override to config so download_artifacts() uses it too
     if args.date:
         config["date"] = args.date
 
     # Resolve image tags
-    tags = resolve_tags(config, date_override=args.date, tag_override=args.tag)
+    tags = resolve_tags(config, date_override=args.date)
 
     print(f"Mode: {config['mode']}, Target: {config['target']}", file=sys.stderr)
     for comp, tag in tags.items():
@@ -570,7 +643,7 @@ def main():
     downloads = download_artifacts(config, tags, download_dir, dry_run=args.dry_run)
 
     # Merge and write
-    merge_and_write(baseline, config, tags, downloads, output_path)
+    merge_and_write(baseline, config, tags, downloads, output_path, registries=args.registries)
 
 
 if __name__ == "__main__":

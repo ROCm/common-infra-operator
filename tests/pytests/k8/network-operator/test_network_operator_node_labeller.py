@@ -35,6 +35,12 @@ from lib.nic_util import (
 LOG = logging.getLogger(__name__)
 TEST_TIMEOUT = 180
 
+
+@pytest.fixture(scope="module", autouse=True)
+def _deploy_networkconfig(networkconfig_install):
+    pass
+
+
 # ---------- Tests ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)

@@ -41,11 +41,11 @@ def gpu_operator_release_name(environment):
     return "amd-gpu-operator"
 
 @pytest.fixture(scope="session", autouse=True)
-def init_testbed(request, gpu_cluster, gpu_operator_release_name, environment):
+def init_testbed(request, gpu_cluster, gpu_operator_release_name, environment, suite_namespaces):
     global Logger
-    all_namespaces = []
-    if hasattr(environment, "gpu_operator_namespace"):
-        all_namespaces.append(environment.gpu_operator_namespace)
+    all_namespaces = list(suite_namespaces)
+
+    Logger.info(f"Namespaces for secret initialization: {all_namespaces}")
 
     def _cleanup_steps():
         # cleanup
@@ -75,7 +75,99 @@ def init_testbed(request, gpu_cluster, gpu_operator_release_name, environment):
     _cleanup_steps()
 
     # Init k8 cluster
-    k8_util.k8_init_cluster(gpu_cluster, all_namespaces)
+    if not k8_util.k8_init_cluster(gpu_cluster, all_namespaces):
+        pytest.fail("k8_init_cluster failed — could not create pull secrets. Aborting session.")
+
+    # Ensure docker.io credentials are in the global pull secret so OLM-deployed
+    # controller manager pods on control plane nodes can pull docker.io/rocm/gpu-operator
+    # without hitting Docker Hub's unauthenticated rate limit. Idempotent: no-op on
+    # clusters that already have the credentials (~1s check). On a new cluster this
+    # fires once and MCO rolls out the updated config alongside the amdgpu blacklist below.
+    ret_code, _, ret_stderr = k8_util.k8_ensure_global_pull_secret(gpu_cluster)
+    K8Helper.triage(environment, ret_code == 0,
+                    f"Failed to ensure docker.io credentials in global pull secret: {ret_stderr}")
+
+    # Grant KMM service accounts image-pull AND image-push rights on operator namespaces.
+    #
+    # On OpenShift, driver images (amdgpu AND ionic) are built on-cluster and pushed to the
+    # internal registry (image-registry.openshift-image-registry.svc:5000). KMM's pull and
+    # build pods run as service accounts from openshift-kmm, which have no access to the
+    # operator namespace's internal registry by default, causing:
+    #   - Pull pod: "authentication required" (needs system:image-puller)
+    #   - Build pod: "Failed to push image: authentication required" (needs system:image-builder)
+    #
+    # Both namespaces are always covered regardless of which sanity suite is running:
+    #   openshift-amd-gpu     — amdgpu driver (GPU operator)
+    #   openshift-amd-network — ionic/RDMA driver (network operator)
+    #
+    # Root cause: PR#76 switched from runner-hosted registry (anonymous, no auth) to
+    # internal registry (requires RBAC). This was never needed before.
+    #
+    # Idempotent — rolebindings persist across runs; existing bindings are silently skipped.
+    _KMM_OPERATOR_NAMESPACES = [
+        environment.gpu_operator_namespace,      # openshift-amd-gpu
+        environment.network_operator_namespace,  # openshift-amd-network
+    ]
+    # Cross-namespace grants: KMM SAs in openshift-kmm → operator namespaces.
+    # Use distinct names (not "system:image-puller") to avoid colliding with any
+    # pre-existing RoleBinding of that name, which would silently swallow the 409.
+    # (sa_name, rb_name, cluster_role)
+    _KMM_CROSS_NS_RBAC = [
+        ("kmm-operator-module-loader", "kmm-module-loader-image-puller",  "system:image-puller"),
+        ("kmm-operator-controller",    "kmm-controller-image-puller",     "system:image-puller"),
+        ("kmm-operator-controller",    "kmm-controller-image-builder",    "system:image-builder"),
+    ]
+    for namespace in _KMM_OPERATOR_NAMESPACES:
+        # Ensure namespace exists (k8_init_cluster may not have created it if it's
+        # not in suite_namespaces for this particular run)
+        k8_util.k8_create_namespace(namespace)
+        for sa_name, rb_name, cluster_role in _KMM_CROSS_NS_RBAC:
+            ret_code, _, _ = k8_util.k8_create_namespaced_role_binding(
+                rb_name=rb_name,
+                namespace=namespace,
+                cluster_role_name=cluster_role,
+                sa_namespace="openshift-kmm",
+                sa_name=sa_name,
+            )
+            if ret_code != 0:
+                Logger.warn(f"Failed to grant {cluster_role} to openshift-kmm/{sa_name} in {namespace}")
+
+        # Grant system:image-builder to the local builder SA in each operator namespace.
+        #
+        # KMM uses OpenShift's Build API: the Build object is created in the operator
+        # namespace, so the build pod runs as <operator-namespace>/builder (not as an
+        # openshift-kmm SA). Normally `oc new-project` bootstraps this RoleBinding, but
+        # our namespaces are created via the Python API (kubectl-equivalent), which skips
+        # that bootstrapping — leaving builder with no push rights on the internal registry.
+        ret_code, _, _ = k8_util.k8_create_namespaced_role_binding(
+            rb_name="builder-image-builder",
+            namespace=namespace,
+            cluster_role_name="system:image-builder",
+            sa_namespace=namespace,
+            sa_name="builder",
+        )
+        if ret_code != 0:
+            Logger.warn(f"Failed to grant system:image-builder to {namespace}/builder in {namespace}")
+
+        # Inject internal-registry credentials into docker-amdpsdo-auth.
+        #
+        # The build pod's output.pushSecret is set to docker-amdpsdo-auth (the GPU operator
+        # propagates the controller SA's imagePullSecrets as the KMM Build's push secret).
+        # docker-amdpsdo-auth only has Docker Hub entries; it has no credentials for
+        # image-registry.openshift-image-registry.svc:5000, causing "authentication required"
+        # on push — introduced by PR#76 (switched from unauthenticated runner registry to
+        # OpenShift internal registry).
+        #
+        # Fix: merge the builder SA's auto-generated builder-dockercfg-* OAuth token (valid for
+        # the internal registry) into each docker-registry secret in this namespace.
+        for secret_entry in gpu_cluster.k8_secrets.get("secrets", []):
+            if secret_entry.get("type") == "docker-registry":
+                ret_code, _, _ = k8_util.k8_inject_internal_registry_creds(
+                    namespace, secret_entry["name"])
+                if ret_code != 0:
+                    Logger.warn(f"Failed to inject internal registry creds into "
+                                f"{secret_entry['name']} in {namespace}")
+
     blacklist_enable = True
     if environment.amdgpu_driver_spec["driver-deployment"] == "inbox":
         Logger.info("Using inbox driver - remove blacklist file")
@@ -94,9 +186,15 @@ def init_testbed(request, gpu_cluster, gpu_operator_release_name, environment):
     _cleanup_steps()
     return
 
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
 @pytest.fixture(scope="module")
-def gpu_operator_install(gpu_cluster, gpu_operator_release_name, images, environment):
+def gpu_operator_install(gpu_cluster, gpu_operator_release_name, all_images, environment):
     global Logger
+    # Not the 'images' fixture: operator suites (e.g. network-operator) override it with their own section.
+    images = all_images.get('gpu-operator', {})
 
     # cleanup
     devcfg_map = k8_util.k8_get_deviceconfigs_info(environment.gpu_operator_namespace)
@@ -172,6 +270,88 @@ def gpu_operator_install(gpu_cluster, gpu_operator_release_name, images, environ
 
     ret_code, ret_stdout, ret_stderr = olm_util.olm_cleanup(gpu_cluster, gpu_operator_release_name, environment.gpu_operator_namespace)
     K8Helper.triage(environment, (ret_code == 0), f"Failed to uninstall {gpu_operator_release_name}, error : {ret_stderr}")
+    return
+
+@pytest.fixture(scope="session")
+def network_operator_release_name():
+    return "amd-network-operator"
+
+@pytest.fixture(scope="module")
+def network_operator_install(gpu_cluster, gpu_operator_install, network_operator_release_name,
+                              all_images, environment):
+    """Install network-operator via OLM after GPU operator pre-requisite."""
+    global Logger
+    images = all_images.get('network-operator', {})
+
+    olm_util.olm_force_cleanup(gpu_cluster, network_operator_release_name,
+                               environment.network_operator_namespace)
+
+    if images.get('network-operator.olm-subscription'):
+        ret_code, ret_stdout, ret_stderr = olm_util.olm_subscription_install(
+            namespace=environment.network_operator_namespace,
+            catalog=images['network-operator.olm-subscription.catalog'],
+            channel=images['network-operator.olm-subscription.channel'],
+            package=images['network-operator.olm-subscription.package'],
+            csv=images['network-operator.olm-subscription.csv'],
+        )
+        K8Helper.triage(environment, ret_code == 0,
+                        f"Failed to install via OLM Subscription: {ret_stderr}")
+    else:
+        opts = {}
+        url = images['network-operator.olm-bundle']
+        if images.get("network-operator.olm-bundle.secret", None):
+            opts["pull-secret-name"] = images["network-operator.olm-bundle.secret"]
+
+        ret_code, ret_stdout, ret_stderr = olm_util.olm_install(gpu_cluster, url,
+                                                                 environment.network_operator_namespace, **opts)
+        time.sleep(30)
+        if ret_code != 0:
+            Logger.debug(f"Expected failure to install {network_operator_release_name}, "
+                         f"stdout: {ret_stdout}, error: {ret_stderr}")
+
+            ret_code, ret_stdout, ret_stderr = olm_util.patch_secrets(
+                gpu_cluster, environment.network_operator_namespace, "amd-network-operator-controller-manager")
+            K8Helper.triage(environment, (ret_code == 0),
+                            f"Failed to update Openshift serviceaccount with supplied secrets")
+            ret_code = k8_util.k8_delete_all_pods_with_name_pattern(
+                environment.network_operator_namespace,
+                f"{network_operator_release_name}-controller-manager")
+            K8Helper.triage(environment, (ret_code == 0),
+                            f"Failed to restart {network_operator_release_name}-controller-manager after patch secret")
+            time.sleep(30)
+
+        olm_util.olm_approve_install_plans(environment.network_operator_namespace)
+        time.sleep(15)
+
+    healthy = olm_util.olm_verify_healthy(environment.network_operator_namespace,
+                                          network_operator_release_name)
+    K8Helper.triage(environment, healthy,
+                    f"OLM install unhealthy: {network_operator_release_name} CRD not registered or CSV not Succeeded")
+
+    network_operator_pods = [
+        common.PodInfo(f'{network_operator_release_name}-controller-manager', 1, 1),
+    ]
+    failed_pods = k8_util.k8_check_pod_running(environment.network_operator_namespace,
+                                                network_operator_pods)
+    K8Helper.triage(environment, not failed_pods,
+                    f"One or more pods are not ready - {failed_pods}")
+
+    nic_node_count = len([n for n in gpu_cluster.cluster_nodes if n.is_nic_node()])
+    K8Helper.watch_for_daemon_rollout(environment, environment.network_operator_namespace,
+                                      nic_node_count)
+    time.sleep(30)
+
+    yield
+
+    # Strip NodeFeatureDiscovery finalizers before uninstalling — the NFD controller
+    # is removed by helm/olm, so it can no longer process foreground-deletion finalizers,
+    # leaving the namespace stuck Terminating indefinitely.
+    k8_util.k8_force_delete_all_node_feature_discoveries(environment.network_operator_namespace)
+
+    ret_code, ret_stdout, ret_stderr = olm_util.olm_cleanup(gpu_cluster, network_operator_release_name,
+                                                             environment.network_operator_namespace)
+    K8Helper.triage(environment, (ret_code == 0),
+                    f"Failed to uninstall {network_operator_release_name}, error: {ret_stderr}")
     return
 
 @pytest.fixture(scope="module")
@@ -303,7 +483,7 @@ def argo_workflow_setup(gpu_cluster, environment, request):
     # The ANR reboot step runs with hostPID/hostNetwork/privileged=true; on OpenShift
     # every pod must satisfy at least one SCC, and the default restricted-v2 disallows
     # all three.  Without this binding the reboot pod is rejected at admission.
-    # See: docs/autoremediation/auto-remediation.md (currently undocumented — TODO).
+    # See: docs/autoremediation/auto-remediation.md (currently undocumented — GPUOP-918).
     _scc_crb_name = "anr-reboot-privileged-scc"
     gpu_operator_namespace = environment.gpu_operator_namespace
     workflow_sa = anr_util.get_anr_workflow_sa(gpu_operator_namespace)

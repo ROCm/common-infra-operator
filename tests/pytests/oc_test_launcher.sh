@@ -23,7 +23,7 @@ function usage() {
     echo "          --app <app-name>. Default: gpu-operator"
     echo "          --secrets secrets.json file"
     echo "          --amdgpu-driver-spec <driver-version-spec>"
-    echo "          --workload-selection <workload-name>"
+    echo "          --ionic-driver-spec <ionic-driver-version-spec>"
     echo "          --image-manifest <path-to-image-manifest>"
     echo "          --module <module-name>. Eq: test_<module_name>.py"
     echo "          --testcase <testcase-name> Eq: def test_<tc_name>"
@@ -43,6 +43,7 @@ TC_NAME="ALL"
 ENABLE_DEBUGGING="NA"
 DRIVER_SPEC="NA"
 WORKLOAD_NAME="NA"
+IONIC_DRIVER_SPEC="NA"
 TECH_SUPPORT_TOOL=${TECH_SUPPORT_TOOL:-"${PWD}/techsupport_dump.sh"}
 
 function setup_pyenv() {
@@ -111,6 +112,10 @@ function launch_pytest() {
     then
         CMD_OPT+=" --amdgpu-driver-spec ${DRIVER_SPEC}"
     fi
+    if [[ "${IONIC_DRIVER_SPEC}" != "NA" ]];
+    then
+        CMD_OPT+=" --ionic-driver-spec ${IONIC_DRIVER_SPEC}"
+    fi
     if [[ "${WORKLOAD_NAME}" != "NA" ]];
     then
         CMD_OPT+=" --workload-selection ${WORKLOAD_NAME}"
@@ -133,6 +138,7 @@ function launch_pytest() {
     echo "Running test with cmd-opt ${CMD_OPT}"
     export PYTHONIOENCODING=utf-8
     export GPU_OPERATOR_NAMESPACE="openshift-amd-gpu"
+    export NETWORK_OPERATOR_NAMESPACE="openshift-amd-network"
     # Operator-specific test dirs (gpu-operator-*, network-operator-*) live outside
     # ${DEPLOYMENT}/${APP_NAME}/ so they are never collected during sanity runs.
     # To run them, use --app <dir-name> (e.g. --app gpu-operator-amdgpu-driver).
@@ -169,6 +175,10 @@ while [[ $# -gt 0 ]]; do
         ;;
         --amdgpu-driver-spec)
             DRIVER_SPEC="$2"
+            shift
+        ;;
+        --ionic-driver-spec)
+            IONIC_DRIVER_SPEC="$2"
             shift
         ;;
         --workload-selection)

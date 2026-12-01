@@ -25,11 +25,29 @@ Automatically writes a timestamped log file for each test run under ./logs/.
 import os
 import logging
 from datetime import datetime
+import pytest
+
+
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('network-operator', {})
 
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 
 
 def pytest_configure(config):
+    import yaml
+    from pathlib import Path
+    suite_yaml = Path(__file__).parent / "suite.yaml"
+    if suite_yaml.exists():
+        new_res = yaml.safe_load(suite_yaml.read_text()).get("resources", {})
+        _pri = {"required": 2, "optional": 1, "none": 0}
+        existing = getattr(config, '_suite_resources', {})
+        merged = dict(existing)
+        for _k, _v in new_res.items():
+            if _pri.get(_v, 0) > _pri.get(merged.get(_k, "none"), 0):
+                merged[_k] = _v
+        config._suite_resources = merged
     """Set up file logging for the entire test session."""
     os.makedirs(LOG_DIR, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")

@@ -30,8 +30,28 @@ def pytest_html_report_title(report):
     # Add a custom title to the report
     report.title = f"AMD GPU Exporter Helmchart Validation Test Results"
 
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
 @pytest.fixture(scope="session", autouse=True)
 def setup_techsupport_args(request, exporter_release_name, environment):
     if environment.tech_support_tool:
         environment.tech_support_tool["args"] = ["-r", exporter_release_name, "all"]
 
+
+
+def pytest_configure(config):
+    import yaml
+    from pathlib import Path
+    suite_yaml = Path(__file__).parent / "suite.yaml"
+    if suite_yaml.exists():
+        new_res = yaml.safe_load(suite_yaml.read_text()).get("resources", {})
+        _pri = {"required": 2, "optional": 1, "none": 0}
+        existing = getattr(config, '_suite_resources', {})
+        merged = dict(existing)
+        for _k, _v in new_res.items():
+            if _pri.get(_v, 0) > _pri.get(merged.get(_k, "none"), 0):
+                merged[_k] = _v
+        config._suite_resources = merged

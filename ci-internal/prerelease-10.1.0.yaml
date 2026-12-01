@@ -4,7 +4,7 @@
 # No changes needed when new RCs are published (rc0, rc1, rc2, ...).
 #
 # Usage:
-#   python3 ci-internal/gen_image_manifest.py ci-internal/prerelease-10.1.0.yaml
+#   python3 ci-external/gen_image_manifest.py ci-external/prerelease-10.1.0.yaml
 #
 # To pin a specific tag instead of auto-detect, replace 'version' with 'image_tag':
 #   dme:

@@ -36,6 +36,11 @@ def pytest_html_report_title(report):
     report.title = "AMD SR-IOV Exporter Debian Package Validation Test Results"
 
 
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
 @pytest.fixture(scope="module")
 def reference_config(environment):
     """Download the reference config.json from the ROCm repo."""

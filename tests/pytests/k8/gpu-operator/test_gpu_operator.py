@@ -162,22 +162,25 @@ def install_deviceconfig(gpu_cluster, images, environment):
     setattr(devcfg_info, "devicecfg_list", devicecfg_list)
     return devcfg_info
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="function")
 def deviceconfig_install(gpu_cluster, images, gpu_operator_install, environment):
     global Logger
 
     K8Helper.watch_for_daemon_rollout(environment, environment.gpu_operator_namespace, len(gpu_cluster.cluster_nodes))
-    # cleanup
+    # cleanup any leftover DeviceConfigs before installing
     device_cfg_info = k8_util.k8_get_deviceconfigs_info(environment.gpu_operator_namespace, None)
     for devcfg_name, _ in device_cfg_info.items():
         k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
 
-    devcfg_info = install_deviceconfig(gpu_cluster, images, gpu_operator_install, environment)
+    devcfg_info = install_deviceconfig(gpu_cluster, images, environment)
     yield devcfg_info
 
     device_cfg_info = k8_util.k8_get_deviceconfigs_info(environment.gpu_operator_namespace, None)
     for devcfg_name, _ in device_cfg_info.items():
-        k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
+        ret_code, _, ret_stderr = k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
+        if ret_code != 0:
+            Logger.error(f"Failed to delete deviceconfig {devcfg_name} during teardown: {ret_stderr}")
+    time.sleep(10)
     return
 
 def test_gpu_operator_install(gpu_cluster, gpu_operator_release_name, gpu_operator_install, environment):
@@ -220,7 +223,28 @@ def test_gpu_operator_check_all_pods(gpu_cluster, gpu_operator_release_name, gpu
     failed_pods = k8_util.k8_check_pod_running(environment.gpu_operator_namespace, exp_pod_list)
     K8Helper.triage(environment, not failed_pods, f"One or more pods are not ready - {failed_pods}")
 
-@pytest.mark.skip(reason="reviewing testcases dependencies - skipping for now")
+def test_gpu_operator_check_nfd_labels(gpu_cluster, gpu_operator_install, environment):
+    global Logger
+
+    K8Helper.watch_for_daemon_rollout(environment, environment.gpu_operator_namespace,
+                                      len(gpu_cluster.cluster_nodes))
+
+    # Retry: NFD worker may need a moment to label nodes after the DaemonSet starts.
+    gpu_nodes = []
+    for _ in range(6):
+        ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+        K8Helper.triage(environment, ret_code == 0, "Error getting nodes from cluster")
+        if gpu_nodes:
+            break
+        time.sleep(10)
+
+    K8Helper.triage(environment, len(gpu_nodes) > 0,
+                    "No nodes labelled feature.node.kubernetes.io/amd-gpu=true "
+                    "after gpu-operator install — NFD worker may not have run")
+
+    Logger.info(f"NFD labelled {len(gpu_nodes)} GPU node(s): "
+                f"{[n['metadata']['name'] for n in gpu_nodes]}")
+
 def test_gpu_operator_check_deviceconfig_crd(gpu_cluster, gpu_operator_install, environment):
     global Logger
 
@@ -240,6 +264,46 @@ def test_gpu_operator_check_deviceconfig_crd(gpu_cluster, gpu_operator_install, 
         K8Helper.triage(environment, (c.get('status', 'False') == 'True'), f"Condition {c['type']} is not True/Successful")
 
     # TODO: Check the spec.properties - based on gpu-operator release
+
+def test_gpu_operator_deviceconfig_deploy(gpu_cluster, deviceconfig_install, environment):
+    global Logger
+
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    K8Helper.triage(environment, ret_code == 0, "Error getting GPU nodes from cluster")
+    K8Helper.triage(environment, len(gpu_nodes) > 0, "No AMD GPU nodes found in cluster")
+
+    # Verify device-plugin DaemonSet is running on all GPU nodes
+    dp_pods = [common.PodInfo('device-plugin', len(gpu_nodes), 1)]
+    failed_pods = k8_util.k8_check_pod_running(environment.gpu_operator_namespace, dp_pods)
+    K8Helper.triage(environment, not failed_pods,
+                    f"device-plugin DaemonSet not ready on all GPU nodes: {failed_pods}")
+
+    # Verify amd.com/gpu resource is advertised on each GPU node.
+    # Pre-populate from the confirmed GPU node list so an API error or an empty
+    # response cannot silently pass the check.
+    pending = {n['metadata']['name'] for n in gpu_nodes}
+    api_error_msg = None
+    for _ in range(6):
+        ret_code, current_nodes = k8_util.k8_get_gpu_nodes()
+        if ret_code != 0:
+            api_error_msg = "k8_get_gpu_nodes() returned non-zero while polling amd.com/gpu resource"
+            break
+        node_map = {n['metadata']['name']: n for n in current_nodes}
+        for node_name in list(pending):
+            node = node_map.get(node_name)
+            if node is None:
+                continue
+            capacity = node['status']['capacity']
+            allocatable = node['status']['allocatable']
+            if capacity.get('amd.com/gpu', '0') != '0' and allocatable.get('amd.com/gpu', '0') != '0':
+                pending.discard(node_name)
+        if not pending:
+            break
+        time.sleep(10)
+    K8Helper.triage(environment, api_error_msg is None,
+                    api_error_msg or "API error polling amd.com/gpu resource")
+    K8Helper.triage(environment, not pending,
+                    f"amd.com/gpu resource not advertised on nodes after DeviceConfig deploy: {list(pending)}")
 
 def test_gpu_operator_uninstall(request, gpu_cluster, images, gpu_operator_release_name, gpu_operator_install, environment):
     global Logger

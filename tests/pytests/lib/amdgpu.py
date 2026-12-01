@@ -175,41 +175,44 @@ def get_gpu_features_by_series(gpu_series: str) -> dict:
 def generate_partitioning_check(gpu_series: str, num_gpus: int) -> dict:
     """Generate a partitioning_check config dict for any GPU series and GPU count.
 
-    Reads supported partition types and NPS modes from amdgpu-features.json and
-    produces homogeneous, heterogeneous, and negative-test profiles scaled to num_gpus.
+    Reads validated partition_profiles (CP_NPS pairs) and negative_partition_profiles
+    from amdgpu-features.json. amdgpu-features.json is the single source of truth —
+    no cross-product computation or hardcoded exclusions.
     """
     features = get_gpu_features_by_series(gpu_series)
-    compute_partitions = features.get("partition_profiles", ["SPX", "DPX", "QPX", "CPX"])
-    nps_modes = features.get("nps_modes", ["NPS1"])
+    # partition_profiles are now explicit CP_NPS strings e.g. ["SPX_NPS1", "DPX_NPS2"]
+    valid_profiles = features.get("partition_profiles", ["SPX_NPS1"])
+    invalid_profiles = features.get("negative_partition_profiles", [])
+    # Derive unique compute partition types present for heterogeneous profile building
+    compute_partitions = list(dict.fromkeys(p.rsplit("_", 1)[0] for p in valid_profiles))
+    nps1_valid = any(p.endswith("_NPS1") for p in valid_profiles)
 
     profiles = {}
 
-    # Standard homogeneous profiles: one partition type, all GPUs assigned.
-    # NPS4 is skipped here — it is only valid as a negative test (invalid combo).
-    for cp in compute_partitions:
-        for nps in nps_modes:
-            if nps == "NPS4":
-                continue
-            profile_key = f"{cp}_{nps}"
-            profiles[profile_key] = {
-                "skippedGPUs": {"ids": []},
-                "profiles": [{"computePartition": cp, "memoryPartition": nps, "numGPUsAssigned": num_gpus}]
-            }
+    # Standard homogeneous profiles: driven directly by partition_profiles CP_NPS pairs.
+    # amdgpu-features.json is the single source of truth — no exclusions here.
+    for profile_key in valid_profiles:
+        cp, nps = profile_key.rsplit("_", 1)
+        profiles[profile_key] = {
+            "skippedGPUs": {"ids": []},
+            "profiles": [{"computePartition": cp, "memoryPartition": nps, "numGPUsAssigned": num_gpus}]
+        }
 
     # Named aliases used by specific tests
     profiles["homogenous"] = {
         "profiles": [{"computePartition": "SPX", "memoryPartition": "NPS1", "numGPUsAssigned": num_gpus}]
     }
-    if "NPS2" in nps_modes and num_gpus > 1:
+    if "DPX_NPS2" in valid_profiles and num_gpus > 1:
         profiles["nps2"] = {
             "profiles": [{"computePartition": "DPX", "memoryPartition": "NPS2", "numGPUsAssigned": num_gpus}]
         }
+
 
     # Heterogeneous profiles: skip last GPU, distribute remainder across partition types
     if num_gpus > 1:
         skip_id = num_gpus - 1
         active = num_gpus - 1
-        if active >= 3 and "QPX" in compute_partitions:
+        if active >= 3 and "QPX" in compute_partitions and nps1_valid:
             g1 = max(1, active // 3)
             g2 = max(1, active // 3)
             g3 = active - g1 - g2
@@ -354,6 +357,17 @@ def generate_partitioning_check(gpu_series: str, num_gpus: int) -> dict:
         "profiles": [{"computePartition": "CPX", "memoryPartition": "NPS4", "numGPUsAssigned": 3543}]
     }
 
+    # --- Unsupported partition profiles (hardware-invalid CP+NPS combinations) ---
+    # Keyed as "unsupported-<CP_NPS>" to distinguish from input-validation negative
+    # profiles (invalidgpucount, invalcomputetype, etc.). run_invalid_profile_test_scenario
+    # looks up profiles by this prefixed key.
+    for profile_key in invalid_profiles:
+        cp, nps = profile_key.rsplit("_", 1)
+        profiles[f"unsupported-{profile_key}"] = {
+            "skippedGPUs": {"ids": []},
+            "profiles": [{"computePartition": cp, "memoryPartition": nps, "numGPUsAssigned": num_gpus}]
+        }
+
     return {
         "gpu-config-profiles": profiles,
         "gpuClientSystemdServices": {"names": ["fleet-observability-kubelet", "amd-metrics-exporter", "gpuagent"]}
@@ -372,3 +386,48 @@ def generate_partitioning_check_file(gpu_series: str, num_gpus: int, logs_dir: s
         json.dump(config, fp, indent=4)
     Logger.info(f"Generated partition config: {file_path}")
     return file_path
+
+def get_partition_profiles_for_series(gpu_series: str) -> list:
+    """Return validated positive partition test profile keys for a GPU series.
+
+    Reads partition_profiles directly from amdgpu-features.json — explicit CP_NPS
+    pairs validated against AMD documentation and hardware testing. No cross-product.
+
+    Example:
+        get_partition_profiles_for_series("MI300X")
+        # -> ["SPX_NPS1", "DPX_NPS1", "DPX_NPS2", "QPX_NPS1",
+        #     "QPX_NPS4", "CPX_NPS1", "CPX_NPS4"]
+
+    Args:
+        gpu_series: Series name as it appears in amdgpu-features.json (e.g. "MI300X").
+
+    Returns:
+        List of valid CP_NPS profile strings, or [] if partitioning is not supported.
+    """
+    features = get_gpu_features_by_series(gpu_series)
+    if not features.get("gpu_partitioning", False):
+        return []
+    return features.get("partition_profiles", [])
+
+
+def get_negative_partition_profiles_for_series(gpu_series: str) -> list:
+    """Return hardware-unsupported CP_NPS profile keys for a GPU series.
+
+    These are syntactically valid partition profiles that the hardware does not
+    support (e.g. DPX_NPS4 on MI300X). Used by test_partitioning_invalid_profile
+    to verify DCM rejects them rather than silently applying an invalid config.
+
+    Example:
+        get_negative_partition_profiles_for_series("MI300X")
+        # -> ["DPX_NPS4", "QPX_NPS2"]
+
+    Args:
+        gpu_series: Series name as it appears in amdgpu-features.json (e.g. "MI300X").
+
+    Returns:
+        List of invalid CP_NPS profile strings, or [] if partitioning not supported.
+    """
+    features = get_gpu_features_by_series(gpu_series)
+    if not features.get("gpu_partitioning", False):
+        return []
+    return features.get("negative_partition_profiles", [])

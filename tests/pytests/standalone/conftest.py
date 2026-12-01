@@ -97,7 +97,7 @@ def gpu_cluster(request, environment):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def gather_device_info(gpu_cluster, images, environment):
+def gather_device_info(gpu_cluster, all_images, environment):
     """Standalone override: GPU info already populated via SSH in gpu_cluster.
 
     Seeds amdgpu_driver_version from driver spec (same as root conftest).

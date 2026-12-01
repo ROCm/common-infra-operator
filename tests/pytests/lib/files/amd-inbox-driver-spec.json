@@ -1,4 +1,5 @@
 {
     "driver-deployment" : "inbox",
-    "default-version" : "31.60"
+    "default-version" : "31.70",
+    "type" : "GA"
 }

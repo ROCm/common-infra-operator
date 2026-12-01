@@ -35,6 +35,11 @@ from test_config_manager import (
 Logger = logging.getLogger("k8.gpu-operator.scale.conftest")
 
 
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
 @pytest.fixture(scope="module")
 def add_tolerations(environment, effect="NoExecute"):
     toleration_to_add = {
@@ -147,3 +152,18 @@ def deviceconfig_install(gpu_cluster, images, gpu_operator_install, create_dcm_c
     for devcfg_name, _ in device_cfg_info.items():
         k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
     return
+
+
+def pytest_configure(config):
+    import yaml
+    from pathlib import Path
+    suite_yaml = Path(__file__).parent / "suite.yaml"
+    if suite_yaml.exists():
+        new_res = yaml.safe_load(suite_yaml.read_text()).get("resources", {})
+        _pri = {"required": 2, "optional": 1, "none": 0}
+        existing = getattr(config, '_suite_resources', {})
+        merged = dict(existing)
+        for _k, _v in new_res.items():
+            if _pri.get(_v, 0) > _pri.get(merged.get(_k, "none"), 0):
+                merged[_k] = _v
+        config._suite_resources = merged

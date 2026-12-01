@@ -59,6 +59,31 @@ _test_log_formatter = logging.Formatter(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 
+_K8_SECRET_TYPES = {"docker-registry", "tls", "generic"}
+_K8_SECRET_REQUIRED_FIELDS = {
+    "docker-registry": {"name", "username", "password"},
+    "tls": {"name"},
+    "generic": {"name"},
+}
+
+def _validate_k8_secrets(secrets_data: dict, secrets_file: str):
+    entries = secrets_data.get("secrets", [])
+    errors = []
+    for i, entry in enumerate(entries):
+        entry_type = entry.get("type")
+        if not entry_type:
+            errors.append(f"  entry[{i}]: missing 'type' field")
+            continue
+        required = _K8_SECRET_REQUIRED_FIELDS.get(entry_type)
+        if required is None:
+            continue  # non-k8 types (e.g. vm-root) are not validated further
+        missing = required - entry.keys()
+        if missing:
+            errors.append(f"  entry[{i}] type={entry_type!r}: missing required fields {sorted(missing)}")
+    if errors:
+        msg = f"Invalid secrets.json ({secrets_file}):\n" + "\n".join(errors)
+        pytest.fail(msg, pytrace=False)
+
 def _test_log_path(nodeid: str) -> str:
     parts = nodeid.split("::")
     module = os.path.basename(parts[0]).replace(".py", "")
@@ -122,6 +147,14 @@ def pytest_addoption(parser):
     )
 
     parser.addoption(
+            "--ionic-driver-spec",
+            action = "store",
+            default = "lib/files/ionic-networkconfig-default-driver-spec.json",
+            required = False,
+            help = "Ionic Driver to use"
+    )
+
+    parser.addoption(
             "--tech-support-tool",
             action="store",
             default=None,
@@ -167,7 +200,7 @@ def pytest_html_results_summary(prefix, summary, postfix):
     left_column_content = []
     if hasattr(pytest, "_image_info"):
         left_column_content.extend([
-            html.h3("Images"),
+            html.h3("Image Information"),
             transform_image_info(),
         ])
 
@@ -193,8 +226,8 @@ def pytest_html_results_summary(prefix, summary, postfix):
                 rerun = len(stats.get('rerun', []))
 
                 # Create results summary table
-                table_style = "border: 1px solid black; border-collapse: collapse; min-width: 400px; margin: 20px 0;"
-                cell_style = "border: 1px solid black; padding: 10px; min-width: 50px;"
+                table_style = "border: 1px solid black; border-collapse: collapse; width: 100%; margin: 20px 0;"
+                cell_style = "border: 1px solid black; padding: 8px;"
 
                 results_table = html.table(style=table_style)
                 results_table.append(html.tr([
@@ -233,24 +266,19 @@ def pytest_html_results_summary(prefix, summary, postfix):
                 ]))
 
 
-    # Test Results Summary at the top (where the Environment table used to be)
+    # Row 1: Test Results Summary (left) + Cluster Nodes / Driver (right)
+    top_left = []
     if results_table:
-        prefix.append(html.h3("Test Results Summary"))
-        prefix.append(results_table)
-        prefix.append(html.br())
+        top_left.extend([html.h3("Test Results Summary"), results_table])
 
-    # Build right column (Cluster Nodes and AMDGPU Driver Version)
-    right_column_content = []
+    top_right = []
     if hasattr(pytest, "_k8_cluster_inst"):
-        right_column_content.extend([
-            html.h3("Cluster Nodes"),
-            cluster_info_table(),
-        ])
+        top_right.extend([html.h3("Cluster Nodes"), cluster_info_table()])
 
     if hasattr(pytest, "_gim_node_info"):
         gim_info = pytest._gim_node_info
         gim_ver = pytest._gim_driver_spec.get('default-version', 'NA') if hasattr(pytest, "_gim_driver_spec") else 'NA'
-        right_column_content.extend([
+        top_right.extend([
             html.h3("Hypervisor Host", style="margin-top: 30px;"),
             html.p(
                 html.strong(f"OS: Ubuntu {gim_info.get('os_version', 'NA')} | "
@@ -264,7 +292,7 @@ def pytest_html_results_summary(prefix, summary, postfix):
         if hasattr(pytest, "_amdgpu_driver_spec"):
             ver = pytest._amdgpu_driver_spec.get('default-version', 'NA')
             deployment_mode = pytest._amdgpu_driver_spec.get('driver-deployment', 'NA')
-            right_column_content.extend([
+            top_right.extend([
                 html.h3("AMDGPU Driver Version", style="margin-top: 30px;"),
                 html.p(
                     html.strong(f"Version: {ver} | Deployment: {deployment_mode}"),
@@ -272,15 +300,28 @@ def pytest_html_results_summary(prefix, summary, postfix):
                 ),
             ])
 
-    # Create 2-column grid layout with 60/40 split
-    if left_column_content or right_column_content:
-        grid_container = html.div(
-            html.div(*left_column_content, style="grid-column: 1;") if left_column_content else html.div(),
-            html.div(*right_column_content, style="grid-column: 2;") if right_column_content else html.div(),
-            style="display: grid; grid-template-columns: 3fr 2fr; gap: 30px; margin: 20px 0;"
-        )
-        prefix.append(grid_container)
-        prefix.append(html.br())
+    # Ionic Driver Version (if present)
+    if hasattr(pytest, "_ionic_driver_spec"):
+        ionic_ver = pytest._ionic_driver_spec.get('default-version', 'NA')
+        ionic_deployment = pytest._ionic_driver_spec.get('driver-deployment', 'NA')
+        top_right.extend([
+            html.h3("Ionic Driver Version", style="margin-top: 30px;"),
+            html.p(
+                html.strong(f"Version: {ionic_ver} | Deployment: {ionic_deployment}"),
+                style="font-size: 16px; color: #212529; margin: 10px 0;"
+            ),
+        ])
+
+    if top_left or top_right:
+        prefix.append(html.div(
+            html.div(*top_left, style="flex: 0 0 auto; min-width: 280px; max-width: 400px;") if top_left else html.div(),
+            html.div(*top_right, style="flex: 1 1 0%; min-width: 0;") if top_right else html.div(),
+            style="display: flex; gap: 20px; flex-wrap: wrap; margin: 20px 0; width: 100%;",
+        ))
+
+    # Row 2: Per-operator image tables side-by-side
+    if left_column_content:
+        prefix.append(html.div(*left_column_content, style="margin: 10px 0;"))
 
     
 def cluster_info_table():
@@ -289,8 +330,8 @@ def cluster_info_table():
         for node in pytest._k8_cluster_inst.cluster_nodes
     }
 
-    table_style = "border: 1px solid black; border-collapse: collapse; min-width: 300px; margin-bottom: 10px;"
-    cell_style = "border: 1px solid black; padding: 5px; min-width: 50px;"
+    table_style = "border: 1px solid black; border-collapse: collapse; width: 100%; margin-bottom: 10px; font-size: 0.85em;"
+    cell_style = "border: 1px solid black; padding: 4px; white-space: nowrap;"
 
     table = html.table(style=table_style)
     header_row = html.tr([
@@ -298,6 +339,8 @@ def cluster_info_table():
         html.th("IP Address", scope="col", style=cell_style),
         html.th("GPU-Series", scope="col", style=cell_style),
         html.th("GPU Count", scope="col", style=cell_style),
+        html.th("NIC-Series", scope="col", style=cell_style),
+        html.th("NIC Count", scope="col", style=cell_style),
         html.th("OCP Version", scope="col", style=cell_style),
         html.th("K8-Version", scope="col", style=cell_style),
         html.th("Kernel Version", scope="col", style=cell_style),
@@ -312,6 +355,8 @@ def cluster_info_table():
             html.td(node.ip_address, scope="col", style=cell_style),
             html.td(node.gpu_series, scope="col", style=cell_style),
             html.td(node.num_gpus, scope="col", style=cell_style),
+            html.td(node.nic_series or "None", scope="col", style=cell_style),
+            html.td(node.num_nics, scope="col", style=cell_style),
             html.td(node.ocp_version, scope="col", style=cell_style),
             html.td(node.k8_version, scope="col", style=cell_style),
             html.td(node.kernel_version, scope="col", style=cell_style),
@@ -320,46 +365,78 @@ def cluster_info_table():
         ]))
     return table
 
-def transform_image_info():
-    # convert dict image_info to table format
-    pytest._image_info.pop("image_folder")
-    transformed_dict = {}
- 
-    for key, value in  pytest._image_info.items():
+def _build_operator_image_table(op_name, flat_info):
+    """Build an HTML table for one operator's images."""
+    transformed = {}
+    for key, value in flat_info.items():
+        if key == "image_folder":
+            continue
         sub_key = key.split(".")[-1]
         base_key = ".".join(key.split(".")[:-1])
         if value:
-            transformed_dict.setdefault(base_key, {})[sub_key] = value
+            transformed.setdefault(base_key, {})[sub_key] = value
 
-    table_style = "border: 1px solid black; border-collapse: collapse; min-width: 300px; margin-bottom: 10px;"
-    cell_style = "border: 1px solid black; padding: 5px; min-width: 50px;"
+    table_style = "border: 1px solid black; border-collapse: collapse; width: 100%; table-layout: fixed; margin-bottom: 10px;"
+    cell_style = "border: 1px solid black; padding: 5px; word-break: break-word; overflow-wrap: break-word;"
     table = html.table(style=table_style)
-    header_row = html.tr([
-        html.th("Image", scope="col", style=cell_style),
-        html.th("Location", scope="col", style=cell_style),
-        html.th("Version", scope="col", style=cell_style),
-        ])
-    table.append(header_row)
+    table.append(html.tr([
+        html.th("Image", scope="col", style=cell_style + " width: 30%;"),
+        html.th("Location", scope="col", style=cell_style + " width: 50%;"),
+        html.th("Version", scope="col", style=cell_style + " width: 20%;"),
+    ]))
 
-    for key, value in transformed_dict.items():
-        if 'repository' in value.keys() or 'version' in value.keys():
+    for key, value in transformed.items():
+        if 'repository' in value or 'version' in value:
             version_str = value.get('version', 'N/A')
-            rocm_ver = value.get('rocm_version')
-            if rocm_ver:
-                version_str = f"{version_str} (ROCm {rocm_ver})"
-            rvs_ver = value.get('rvs_version')
-            if rvs_ver:
-                version_str = f"{version_str} (RVS {rvs_ver})"
-            agfhc_ver = value.get('agfhc_version')
-            if agfhc_ver:
-                version_str = f"{version_str} (AGFHC {agfhc_ver})"
-            row = html.tr([
-                  html.td(key, scope="col", style=cell_style),
-                  html.td(value.get('repository', 'N/A'), scope="col", style=cell_style),
-                  html.td(version_str, scope="col", style=cell_style),
-                  ])
-            table.append(row)
+            for suffix_key, label in [('rocm_version', 'ROCm'), ('rvs_version', 'RVS'), ('agfhc_version', 'AGFHC')]:
+                extra = value.get(suffix_key)
+                if extra:
+                    version_str = f"{version_str} ({label} {extra})"
+            table.append(html.tr([
+                html.td(key, style=cell_style),
+                html.td(value.get('repository', 'N/A'), style=cell_style),
+                html.td(version_str, style=cell_style),
+            ]))
     return table
+
+
+_DISPLAY_NAMES = {
+    "gpu-operator": "GPU-Operator",
+    "network-operator": "Network-Operator",
+}
+
+
+def _display_name(op_name):
+    return _DISPLAY_NAMES.get(op_name, op_name.replace("-", " ").title().replace(" ", "-"))
+
+
+def transform_image_info():
+    """Build per-operator image tables arranged side-by-side.
+
+    The primary operator (from images.meta.operator) is placed on the left.
+    """
+    image_info = pytest._image_info
+    primary = getattr(pytest, "_primary_operator", "")
+    operators = [op for op in image_info if isinstance(image_info[op], dict)]
+    if not operators:
+        return html.div()
+    if primary in operators:
+        operators.remove(primary)
+        operators.insert(0, primary)
+
+    columns = []
+    for op_name in operators:
+        col = html.div(
+            html.h4(_display_name(op_name), style="margin: 0 0 5px 0;"),
+            _build_operator_image_table(op_name, image_info[op_name]),
+            style="flex: 1 1 0%; min-width: 0;",
+        )
+        columns.append(col)
+
+    return html.div(
+        *columns,
+        style="display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 10px; width: 100%;",
+    )
 
 def pytest_metadata(metadata):
     """Remove default pytest fields from the Environment table.
@@ -406,6 +483,12 @@ def pytest_sessionfinish(session, exitstatus):
             ver = pytest._amdgpu_driver_spec.get('default-version', 'NA')
             deployment = pytest._amdgpu_driver_spec.get('driver-deployment', 'NA')
             metadata['AMDGPU Driver'] = f"{ver} | {deployment}"
+
+    # Ionic Driver (if present)
+    if hasattr(pytest, '_ionic_driver_spec'):
+        ionic_ver = pytest._ionic_driver_spec.get('default-version', 'NA')
+        ionic_deployment = pytest._ionic_driver_spec.get('driver-deployment', 'NA')
+        metadata['Ionic Driver'] = f"{ionic_ver} | {ionic_deployment}"
 
     if hasattr(pytest, '_k8_cluster_inst'):
         node_entries = []
@@ -509,6 +592,17 @@ def environment(request):
         else:
             Logger.warning("gim-driver-spec file not found: %s — skipping GIM driver spec", gim_spec_path)
 
+    # Ionic driver spec (optional)
+    if request.config.option.ionic_driver_spec:
+        ionic_spec_path = request.config.option.ionic_driver_spec
+        if os.path.exists(ionic_spec_path):
+            with open(ionic_spec_path, "r") as fp:
+                ionic_spec = json.load(fp)
+                setattr(pytest, "_ionic_driver_spec", ionic_spec)
+                setattr(tenv, 'ionic_driver_spec', ionic_spec)
+        else:
+            Logger.warning("ionic-driver-spec file not found: %s — skipping Ionic driver spec", ionic_spec_path)
+
     # NIC config (optional)
     if request.config.option.nic_config:
         nic_config_path = request.config.option.nic_config
@@ -519,9 +613,10 @@ def environment(request):
         else:
             Logger.warning("nic-config file not found: %s — skipping NIC config", nic_config_path)
 
-    # Network-operator namespace
+    # Network-operator namespace and version default
     setattr(tenv, 'network_operator_namespace',
             os.getenv('NETWORK_OPERATOR_NAMESPACE', 'kube-amd-network'))
+    setattr(tenv, 'network_operator_version', '')
 
     kube_config_file = os.path.join(Path.home(), ".kube", "config")
     if os.path.exists(kube_config_file):
@@ -588,6 +683,22 @@ def environment(request):
     return tenv
 
 @pytest.fixture(scope="session")
+def suite_namespaces(environment):
+    """Namespaces to provision secrets in. Defaults to every '<x>_namespace' on environment.
+
+    A suite narrows this by redefining the fixture in its own conftest.py. Keep the
+    default broad: provisioning an unused namespace is harmless, missing a used one
+    breaks the whole suite (#61).
+    """
+    namespaces = []
+    for attr_name in dir(environment):
+        if attr_name.endswith('_namespace') and not attr_name.startswith('_'):
+            namespace_value = getattr(environment, attr_name, None)
+            if namespace_value and isinstance(namespace_value, str):
+                namespaces.append(namespace_value)
+    return namespaces
+
+@pytest.fixture(scope="session")
 def gpu_cluster(request, environment):
     global Logger
     if not hasattr(environment, 'kube_config_file'):
@@ -618,30 +729,17 @@ def gpu_cluster(request, environment):
     if hasattr(environment, "k8_secrets_file"):
         with open(environment.k8_secrets_file) as fp:
             k8_cluster_inst.k8_secrets = json.load(fp)
-    # NIC node discovery — detect nodes with AMD NIC labels
-    nic_nodes = []
-    for node in k8_nodes:
-        labels = node.get('metadata', {}).get('labels', {})
-        if (labels.get('feature.node.kubernetes.io/amd-nic') == 'true'
-                or labels.get('amd.com/nic') == 'present'):
-            node_name = node['metadata']['name']
-            nic_nodes.append(node_name)
-    k8_cluster_inst.nic_nodes = nic_nodes
-    if nic_nodes:
-        Logger.info("NIC nodes discovered: %s", nic_nodes)
-    else:
-        Logger.info("No NIC nodes discovered (labels: feature.node.kubernetes.io/amd-nic, amd.com/nic)")
+        _validate_k8_secrets(k8_cluster_inst.k8_secrets, environment.k8_secrets_file)
 
     setattr(pytest, "_k8_cluster_inst", k8_cluster_inst)
     json_report.record_milestone("cluster_init", {
         "status": "ok",
         "node_count": len(k8_cluster_inst.cluster_nodes),
-        "nic_node_count": len(nic_nodes),
     })
     return k8_cluster_inst
 
 @pytest.fixture(scope="session")
-def images(request, gpu_cluster, environment):
+def all_images(request, gpu_cluster, environment):
     image_info = None
     from ruamel.yaml import YAML
     from ruamel.yaml import comments
@@ -688,8 +786,14 @@ def images(request, gpu_cluster, environment):
         json_report.record_milestone("image_manifest", {"status": "failed", "reason": f"Failed to build images for {environment.deployment_mode}"})
     assert image_info != None, f"Failed to build images for {environment.deployment_mode}"
     gpu_cluster.k8_registry = environment.default_registry
-    image_info['driver.imageBuild.baseImageRegistry'] = environment.default_registry
-    setattr(pytest, "_image_info", image_info)
+    if 'gpu-operator' in image_info:
+        image_info['gpu-operator']['driver.imageBuild.baseImageRegistry'] = environment.default_registry
+    per_op_report = {}
+    for op_name, op_info in image_info.items():
+        if isinstance(op_info, dict):
+            per_op_report[op_name] = op_info
+    setattr(pytest, "_image_info", per_op_report)
+    setattr(pytest, "_primary_operator", image_metadata.get('operator', ''))
     json_report.record_milestone("image_manifest", {"status": "ok"})
     return image_info
 
@@ -805,20 +909,20 @@ def _build_image_info_no_env_mutation(environment, image_manifest):
     Build image-info WITHOUT mutating environment object.
     Used by all_image_versions to avoid overwriting RC version with released versions.
     '''
-    # Temporarily save current environment versions
-    saved_gpu_op_ver = getattr(environment, 'gpu_operator_version', None)
-    saved_exporter_ver = getattr(environment, 'exporter_version', None)
-
-    # Call the regular helper
-    image_info = _build_image_info(environment, image_manifest)
-
-    # Restore original environment versions
-    if saved_gpu_op_ver is not None:
-        setattr(environment, 'gpu_operator_version', saved_gpu_op_ver)
-    if saved_exporter_ver is not None:
-        setattr(environment, 'exporter_version', saved_exporter_ver)
-
-    return image_info
+    saved = {
+        'gpu_operator_version': getattr(environment, 'gpu_operator_version', None),
+        'exporter_version': getattr(environment, 'exporter_version', None),
+        'network_operator_version': getattr(environment, 'network_operator_version', None),
+    }
+    try:
+        return _build_image_info(environment, image_manifest)
+    except Exception as e:
+        Logger.error(f"Failed to build image info from release manifest: {e}")
+        return {}
+    finally:
+        for attr, val in saved.items():
+            if val is not None:
+                setattr(environment, attr, val)
 
 def _build_image_info(environment, image_manifest):
     '''
@@ -831,14 +935,25 @@ def _build_image_info(environment, image_manifest):
     images = image_manifest[environment.deployment_mode]
 
     # Extract operator/exporter versions for environment (pytest-specific)
-    if images.get('gpu-operator', None) and images['gpu-operator']['kind'] in ['helm-chart', 'olm-bundle']:
-        setattr(environment, 'gpu_operator_version', images['gpu-operator']['version'])
-    elif images.get('gpu-operator', None) and images['gpu-operator']['kind'] == 'olm-subscription':
-        csv = images['gpu-operator'].get('csv', '')
+    gpu_op_section = images.get('gpu-operator', {})
+    gpu_op_entry = gpu_op_section.get('gpu-operator', {}) if isinstance(gpu_op_section, dict) else {}
+    if gpu_op_entry.get('kind') in ('helm-chart', 'olm-bundle'):
+        setattr(environment, 'gpu_operator_version', gpu_op_entry.get('version', ''))
+    elif gpu_op_entry.get('kind') == 'olm-subscription':
+        csv = gpu_op_entry.get('csv', '')
         version = csv.replace('amd-gpu-operator.', '') if csv.startswith('amd-gpu-operator.') else csv
         setattr(environment, 'gpu_operator_version', version)
-    if images.get('exporter', None) and images['exporter']['kind'] == 'helm-chart':
-        setattr(environment, 'exporter_version', images['exporter']['version'])
+    exporter_entry = gpu_op_section.get('exporter', {}) if isinstance(gpu_op_section, dict) else {}
+    if exporter_entry.get('kind') == 'helm-chart':
+        setattr(environment, 'exporter_version', exporter_entry.get('version', ''))
+    netop_section = images.get('network-operator', {})
+    netop_entry = netop_section.get('network-operator', {}) if isinstance(netop_section, dict) else {}
+    if netop_entry.get('kind') in ('helm-chart', 'olm-bundle'):
+        setattr(environment, 'network_operator_version', netop_entry.get('version', ''))
+    elif netop_entry.get('kind') == 'olm-subscription':
+        csv = netop_entry.get('csv', '')
+        version = csv.replace('amd-network-operator.', '') if csv.startswith('amd-network-operator.') else csv
+        setattr(environment, 'network_operator_version', version)
 
     # Validate manifest structure before parsing
     validation_errors = manifest_util.validate_manifest(
@@ -855,7 +970,12 @@ def _build_image_info(environment, image_manifest):
         pytest.fail("Image manifest parsing errors:\n  " + "\n  ".join(parse_errors))
 
     # Download http/https artifacts (manifest_util computes paths but doesn't download)
-    for artifact, artifact_info in images.items():
+    # Flatten all operator sections to iterate raw entries
+    all_raw_entries = {}
+    for op_section in images.values():
+        if isinstance(op_section, dict):
+            all_raw_entries.update(op_section)
+    for artifact, artifact_info in all_raw_entries.items():
         if not isinstance(artifact_info, dict):
             continue
         location = artifact_info.get('location', '')
@@ -875,7 +995,7 @@ def _build_image_info(environment, image_manifest):
                     pytest.fail("Could not download images - abort")
 
     # Validate file:// paths exist
-    for artifact, artifact_info in images.items():
+    for artifact, artifact_info in all_raw_entries.items():
         if not isinstance(artifact_info, dict):
             continue
         location = artifact_info.get('location', '')
@@ -887,7 +1007,7 @@ def _build_image_info(environment, image_manifest):
     return image_info
 
 @pytest.fixture(scope="session", autouse=True)
-def gather_device_info(gpu_cluster, images, environment):
+def gather_device_info(pytestconfig, gpu_cluster, all_images, environment):
     if environment.deployment_mode == "hypervisor":
         json_report.record_milestone("gpu_discovery", {"status": "skipped", "reason": "hypervisor mode"})
         return
@@ -897,18 +1017,27 @@ def gather_device_info(gpu_cluster, images, environment):
         json_report.record_milestone("gpu_discovery", {"status": "skipped", "reason": "node_gpu_collector not available"})
         return
 
-    success, error_msg = node_collector.populate_all_cluster_nodes_with_gpu_info(gpu_cluster)
+    suite_resources = getattr(pytestconfig, '_suite_resources', {"gpu": "required", "nic": "none"})
+    require_gpu = suite_resources.get("gpu", "required")
+    require_nic = suite_resources.get("nic", "none")
+
+    success, error_msg = node_collector.populate_all_cluster_nodes_with_device_info(
+        gpu_cluster, require_gpu=require_gpu, require_nic=require_nic
+    )
     if not success:
         json_report.record_milestone("gpu_discovery", {"status": "failed", "reason": error_msg})
         pytest.exit(f"Failed to collect node GPU information: {error_msg}")
 
     gpu_nodes = [n for n in gpu_cluster.cluster_nodes if n.is_gpu_node()]
+    nic_nodes = [n for n in gpu_cluster.cluster_nodes if n.is_nic_node()]
     json_report.record_milestone("gpu_discovery", {
         "status": "ok",
         "gpu_node_count": len(gpu_nodes),
         "gpu_series": list({n.gpu_series for n in gpu_nodes if n.gpu_series}),
+        "nic_node_count": len(nic_nodes),
+        "nic_series": list({n.nic_series for n in nic_nodes if n.nic_series}),
     })
-    Logger.info("Collected amd-gpu information for all cluster nodes")
+    Logger.info("Collected amd-gpu and amd-nic information for all cluster nodes")
 
     if hasattr(environment, 'amdgpu_driver_spec') and amdgpu_util is not None:
         spec_rocm_ver = environment.amdgpu_driver_spec.get('default-version')
@@ -1091,7 +1220,7 @@ def pytest_html_report_title(report):
     """
     Set a custom title for the HTML report based on test suite.
     """
-    report.title = "AMD GPU Operator Test Report"
+    report.title = "AMD GPU/Network Operator Test Report"
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_setup(item):
@@ -1127,6 +1256,10 @@ def pytest_configure(config):
             --text-dark: #212529;
             --text-muted: #6c757d;
         }
+
+        /* ==================== Summary Layout Override ==================== */
+        .summary__data { flex: 1 1 100% !important; }
+        .summary__spacer { flex: 0 0 0px !important; }
 
         /* ==================== Global Styles ==================== */
         body {
@@ -1226,6 +1359,8 @@ def pytest_configure(config):
             background: #fff;
             margin: 20px 0;
             border: 1px solid var(--border-color) !important;
+            width: 100%;
+            table-layout: fixed;
         }
 
         #results-table-head {
@@ -1290,6 +1425,7 @@ def pytest_configure(config):
 
         /* ==================== Result Column ==================== */
         .col-result {
+            width: 7%;
             text-align: center !important;
             font-weight: 700 !important;
             font-size: 12px !important;
@@ -1298,13 +1434,21 @@ def pytest_configure(config):
 
         /* ==================== Other Columns ==================== */
         .col-name {
+            width: 25%;
             font-weight: 500 !important;
             color: var(--text-dark) !important;
+            word-break: break-word;
+            overflow-wrap: break-word;
         }
 
         .col-duration {
+            width: 8%;
             font-family: 'Courier New', Consolas, monospace !important;
             color: var(--text-muted) !important;
+        }
+
+        .col-links {
+            width: 5%;
         }
 
         .col-links a {
@@ -1320,27 +1464,20 @@ def pytest_configure(config):
         /* ==================== Description & Failure Message ==================== */
         .col-description {
             color: var(--text-dark);
-            max-width: 200px;
+            width: 15%;
             line-height: 1.6;
             white-space: normal;
-            word-wrap: break-word;
-        }
-
-        td.col-description {
-            padding: 10px 12px !important;
+            word-break: break-word;
+            overflow-wrap: break-word;
         }
 
         .col-failure {
-            max-width: 600px;
+            width: 40%;
             line-height: 1.5;
             white-space: normal;
-            word-wrap: break-word;
+            word-break: break-word;
             overflow-wrap: break-word;
             color: var(--text-dark);
-        }
-
-        td.col-failure {
-            padding: 10px 12px !important;
         }
 
         /* ==================== Log Sections ==================== */

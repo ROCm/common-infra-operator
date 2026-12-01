@@ -1,0 +1,17 @@
+# Nightly gpu-operator scenario config
+#
+# Pulls the latest nightly build of gpu-operator from CloudFront and overrides
+# the helm chart (K8s) or OLM bundle (OpenShift) in the baseline manifest.
+# gpu-operator is ROCm-agnostic; tag format is {version}-{date} (no rocm_version).
+#
+# Usage:
+#   python3 ci-external/gen_image_manifest.py ci-external/nightly-gpu-operator.yaml
+#   python3 ci-external/gen_image_manifest.py ci-external/nightly-gpu-operator.yaml --date 20261127
+#
+baseline: baselines/baseline-gpu-operator-nightly.yaml
+mode: nightly
+target: k8
+
+overrides:
+  gpu-operator:
+    version: v0.0.1

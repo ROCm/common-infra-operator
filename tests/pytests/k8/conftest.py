@@ -16,7 +16,6 @@
  limitations under the License.
 '''
 
-import pdb
 import pytest
 import os
 import re
@@ -47,13 +46,11 @@ def exporter_release_name():
     return "device-metrics-exporter"
 
 @pytest.fixture(scope="session", autouse=True)
-def init_testbed(request, gpu_cluster, gpu_operator_release_name, exporter_release_name, environment):
+def init_testbed(request, gpu_cluster, gpu_operator_release_name, exporter_release_name, environment, suite_namespaces):
     global Logger
-    all_namespaces = []
-    if hasattr(environment, "gpu_operator_namespace"):
-        all_namespaces.append(environment.gpu_operator_namespace)
-    if hasattr(environment, "exporter_namespace"):
-        all_namespaces.append(environment.exporter_namespace)
+    all_namespaces = list(suite_namespaces)
+
+    Logger.info(f"Namespaces for secret initialization: {all_namespaces}")
 
     def _cleanup_steps():
         # cleanup
@@ -82,7 +79,8 @@ def init_testbed(request, gpu_cluster, gpu_operator_release_name, exporter_relea
     _cleanup_steps()
 
     # Init k8 cluster
-    k8_util.k8_init_cluster(gpu_cluster, all_namespaces)
+    if not k8_util.k8_init_cluster(gpu_cluster, all_namespaces):
+        pytest.fail("k8_init_cluster failed — could not create pull secrets. Aborting session.")
     yield
     Logger.info("Cleanup after starting test session")
     _cleanup_steps()
@@ -90,8 +88,9 @@ def init_testbed(request, gpu_cluster, gpu_operator_release_name, exporter_relea
 
 
 @pytest.fixture(scope="module")
-def gpu_operator_install(gpu_cluster, gpu_operator_release_name, images, environment):
+def gpu_operator_install(gpu_cluster, gpu_operator_release_name, all_images, environment):
     global Logger
+    images = all_images.get('gpu-operator', {})
 
     # cleanup
     devcfg_map = k8_util.k8_get_deviceconfigs_info(environment.gpu_operator_namespace)
@@ -141,6 +140,10 @@ def gpu_operator_install(gpu_cluster, gpu_operator_release_name, images, environ
         Logger.error(f"Stderr: {ret_stderr}")
     K8Helper.triage(environment, (ret_code == 0), f"Failed to install {gpu_operator_release_name}")
     K8Helper.watch_for_daemon_rollout(environment, environment.gpu_operator_namespace, len(gpu_cluster.cluster_nodes))
+    gpu_pods_ready = k8_util.k8_wait_for_pods_ready(environment.gpu_operator_namespace, timeout=300)
+    K8Helper.triage(environment, gpu_pods_ready,
+                    f"One or more gpu-operator pods failed to reach Running state within 300s "
+                    f"(image pull failure likely)")
     time.sleep(30)
     yield
     # cleanup - remove any deviceconfigs and then gpu-operator helm-chart
@@ -153,6 +156,70 @@ def gpu_operator_install(gpu_cluster, gpu_operator_release_name, images, environ
 
     ret_code, ret_stdout, ret_stderr = helm_util.helm_uninstall_with_recovery(gpu_cluster, gpu_operator_release_name, environment.gpu_operator_namespace)
     K8Helper.triage(environment, (ret_code == 0), f"Failed to uninstall {gpu_operator_release_name} helm-chart, error: {ret_stderr}")
+    return
+
+@pytest.fixture(scope="session")
+def network_operator_release_name():
+    return "amd-network-operator"
+
+@pytest.fixture(scope="module")
+def network_operator_install(gpu_cluster, gpu_operator_install, network_operator_release_name,
+                              all_images, environment):
+    """Install network-operator helm chart after GPU operator pre-requisite."""
+    global Logger
+    images = all_images.get('network-operator', {})
+
+    if helm_util.is_helm_release_present(gpu_cluster, network_operator_release_name,
+                                         environment.network_operator_namespace):
+        Logger.warning(f"helm {network_operator_release_name} is already present - cleanup")
+        helm_util.helm_uninstall_with_recovery(gpu_cluster, network_operator_release_name,
+                                               environment.network_operator_namespace)
+
+    if images.get('network-operator.repo', None):
+        helm_util.helm_add_repo(gpu_cluster,
+                                images.get('network-operator.repo-name'),
+                                images.get('network-operator.repo'))
+
+    secret_list = []
+    for entry in gpu_cluster.k8_secrets["secrets"]:
+        secret_list.append(entry["name"])
+    values_yaml = os.path.join(environment.logdir,
+                               f"netop_values_{environment.network_operator_version}.yaml")
+    if spec_util.generate_helmchart_deployment_config(environment.network_operator_version, images, secret_list, values_yaml):
+        Logger.debug(f"Generated values.yaml for network-operator helm-chart install, {values_yaml}")
+    else:
+        values_yaml = None
+
+    ret_code, ret_stdout, ret_stderr = helm_util.helm_install(
+        gpu_cluster, network_operator_release_name,
+        environment.network_operator_namespace,
+        images.get('network-operator.helm-chart', None),
+        environment.network_operator_version,
+        values_yaml,
+        **{"kmm.enabled": "false", "node-feature-discovery.enabled": "false"},
+    )
+    if ret_code != 0:
+        Logger.error(f"Failed to install helm chart for {network_operator_release_name}")
+        Logger.error(f"Stdout: {ret_stdout}")
+        Logger.error(f"Stderr: {ret_stderr}")
+    K8Helper.triage(environment, (ret_code == 0),
+                    f"Failed to install {network_operator_release_name}")
+    nic_node_count = len([n for n in gpu_cluster.cluster_nodes if n.is_nic_node()])
+    K8Helper.watch_for_daemon_rollout(environment, environment.network_operator_namespace,
+                                      nic_node_count)
+    time.sleep(30)
+
+    yield
+
+    # Strip NodeFeatureDiscovery finalizers before uninstalling — the NFD controller
+    # is removed by helm/olm, so it can no longer process foreground-deletion finalizers,
+    # leaving the namespace stuck Terminating indefinitely.
+    k8_util.k8_force_delete_all_node_feature_discoveries(environment.network_operator_namespace)
+
+    ret_code, ret_stdout, ret_stderr = helm_util.helm_uninstall_with_recovery(
+        gpu_cluster, network_operator_release_name, environment.network_operator_namespace)
+    K8Helper.triage(environment, (ret_code == 0),
+                    f"Failed to uninstall {network_operator_release_name} helm-chart, error: {ret_stderr}")
     return
 
 @pytest.fixture(scope="module")
