@@ -1,0 +1,26 @@
+{
+  "amd-nic-devs": [
+    {
+      "device-id": ["0x1002"],
+      "subsystem-device-id": ["0x5201"],
+      "vendor-id": "0x1dd8",
+      "series": "POLLARA-1Q400",
+      "type": "pf",
+      "features": {
+        "nicctl": true,
+        "rdma": true
+      }
+    },
+    {
+      "device-id": ["0x1003"],
+      "subsystem-device-id": ["0x5201"],
+      "vendor-id": "0x1dd8",
+      "series": "POLLARA-1Q400",
+      "type": "vf",
+      "features": {
+        "nicctl": false,
+        "rdma": false
+      }
+    }
+  ]
+}

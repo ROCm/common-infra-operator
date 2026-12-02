@@ -25,7 +25,8 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "unavailable"
     },
     {
       "name": "GPU_HEALTH",
@@ -98,7 +99,9 @@
           "gpu-agent": "stats.PackagePower"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_VOLTAGE",
@@ -114,7 +117,9 @@
           "amd-smi": "power.socket_power",
           "gpu-agent": "stats.PackagePower"
         }
-      ]
+      ],
+      "highres-tier": "none",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MEMORY_VOLTAGE",
@@ -130,7 +135,9 @@
           "amd-smi": "power.mem_voltage",
           "gpu-agent": "stats.PackagePower"
         }
-      ]
+      ],
+      "highres-tier": "none",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_GFX_VOLTAGE",
@@ -146,7 +153,9 @@
           "amd-smi": "power.gfx_voltage",
           "gpu-agent": "stats.PackagePower"
         }
-      ]
+      ],
+      "highres-tier": "none",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_AVERAGE_PACKAGE_POWER",
@@ -163,7 +172,9 @@
           "amd-smi": "power.socket_power",
           "gpu-agent": "stats.AvgPackagePower"
         }
-      ]
+      ],
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_EDGE_TEMPERATURE",
@@ -189,7 +200,9 @@
           "hypervisor-mode": "yes"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_JUNCTION_TEMPERATURE",
@@ -215,7 +228,9 @@
           "amd-smi": "temperature.hotspot"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MEMORY_TEMPERATURE",
@@ -241,7 +256,9 @@
           "amd-smi": "temperature.mem"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_HBM_TEMPERATURE",
@@ -257,7 +274,9 @@
           "gpu-agent": "stats.temperature.hbm_temperature[i]",
           "amd-smi": "temp.hbm[i]"
         }
-      ]
+      ],
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_GFX_ACTIVITY",
@@ -282,7 +301,10 @@
           "amd-smi": "usage.gfx_activity"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_UMC_ACTIVITY",
@@ -307,7 +329,10 @@
           "amd-smi": "usage.umc_activity"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_MMA_ACTIVITY",
@@ -332,7 +357,10 @@
           "hypervisor-mode": "yes"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "none",
+      "highres-tolerance": 0.15,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VCN_ACTIVITY",
@@ -357,7 +385,10 @@
           "hypervisor-mode": "yes"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "none",
+      "highres-tolerance": 0.15,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_JPEG_ACTIVITY",
@@ -378,7 +409,10 @@
           "hypervisor-mode": "yes"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "none",
+      "highres-tolerance": 0.15,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "PCIE_SPEED",
@@ -404,7 +438,9 @@
           "amd-smi": "pcie.speed"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "PCIE_MAX_SPEED",
@@ -431,7 +467,9 @@
           "amd-smi": "pcie.max_pcie_speed"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "PCIE_BANDWIDTH",
@@ -452,7 +490,9 @@
           "amd-smi": "pcie.bandwidth"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.2
     },
     {
       "name": "GPU_ENERGY_CONSUMED",
@@ -472,13 +512,16 @@
             "MI350X",
             "MI350P",
             "R7900XTX",
-            "W7900"
+            "W7900",
+            "R9700S"
           ],
           "scope": "socket",
           "gpu-agent": "stats.energy_consumed",
           "amd-smi": "energy.total_energy_consumption"
         }
-      ]
+      ],
+      "highres-tier": "fast",
+      "highres-tolerance": 0.05
     },
     {
       "name": "PCIE_REPLAY_COUNT",
@@ -499,7 +542,10 @@
           "amd-smi": "pcie.pcie_replay_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.05,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "PCIE_RECOVERY_COUNT",
@@ -520,7 +566,10 @@
           "amd-smi": "pcie.l0_to_recovery_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.05,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "PCIE_REPLAY_ROLLOVER_COUNT",
@@ -541,7 +590,10 @@
           "amd-smi": "pcie.replay_roll_over_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.05,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "PCIE_NACK_SENT_COUNT",
@@ -562,7 +614,10 @@
           "amd-smi": "pcie.nak_sent_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.05,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "PCIE_NACK_RECEIVED_COUNT",
@@ -583,10 +638,15 @@
           "amd-smi": "pcie.nak_received_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.05,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_SYSTEM",
+      "skip-validation": "yes",
+      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:SYSTEM (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -616,10 +676,14 @@
       "exporter-support": {
         "ini": "v1.0.0",
         "fini": "v1.4.1"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_DATA",
+      "skip-validation": "yes",
+      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:DATA (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -649,10 +713,14 @@
       "exporter-support": {
         "ini": "v1.0.0",
         "fini": "v1.4.1"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_SOC",
+      "skip-validation": "yes",
+      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:SOC (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -682,10 +750,14 @@
       "exporter-support": {
         "ini": "v1.0.0",
         "fini": "v1.4.1"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_FABRIC",
+      "skip-validation": "yes",
+      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:FABRIC (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -714,10 +786,14 @@
         "ini": "v1.0.0",
         "fini": "v1.4.1"
       },
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_MEMORY",
+      "skip-validation": "yes",
+      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:MEMORY (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -747,10 +823,14 @@
       "exporter-support": {
         "ini": "v1.0.0",
         "fini": "v1.4.1"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_VIDEO",
+      "skip-validation": "yes",
+      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:VIDEO (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -780,7 +860,9 @@
       "exporter-support": {
         "ini": "v1.0.0",
         "fini": "v1.4.1"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:SYSTEM",
@@ -814,7 +896,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:DATA",
@@ -848,7 +932,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:SOC",
@@ -882,7 +968,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "no"
+      "hypervisor-mode": "no",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:FABRIC",
@@ -915,7 +1003,9 @@
         "ini": "v1.4.2"
       },
       "hypervisor-mode": "no",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:MEMORY",
@@ -949,7 +1039,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_CLOCK:VIDEO",
@@ -983,7 +1075,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MIN_CLOCK:SYSTEM",
@@ -1016,7 +1110,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MIN_CLOCK:DATA",
@@ -1047,7 +1143,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MIN_CLOCK:SOC",
@@ -1080,7 +1178,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "no"
+      "hypervisor-mode": "no",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MIN_CLOCK:FABRIC",
@@ -1112,7 +1212,9 @@
         "ini": "v1.4.2"
       },
       "hypervisor-mode": "no",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MIN_CLOCK:MEMORY",
@@ -1145,7 +1247,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MIN_CLOCK:VIDEO",
@@ -1176,7 +1280,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MAX_CLOCK:SYSTEM",
@@ -1209,7 +1315,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MAX_CLOCK:DATA",
@@ -1240,7 +1348,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MAX_CLOCK:SOC",
@@ -1273,7 +1383,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "no"
+      "hypervisor-mode": "no",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MAX_CLOCK:FABRIC",
@@ -1305,7 +1417,9 @@
         "ini": "v1.4.2"
       },
       "hypervisor-mode": "no",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MAX_CLOCK:MEMORY",
@@ -1338,7 +1452,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_MAX_CLOCK:VIDEO",
@@ -1369,7 +1485,9 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_POWER_USAGE",
@@ -1391,7 +1509,9 @@
           "gpu-agent": "stats.power_usage",
           "amd-smi": "gpu_metrics.average_socket_power"
         }
-      ]
+      ],
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_TOTAL_VRAM",
@@ -1416,7 +1536,9 @@
           "amd-smi": "mem_usage.total_vram"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_USED_VRAM",
@@ -1441,7 +1563,9 @@
           "amd-smi": "mem_usage.used_vram"
         }
       ],
-      "hypervisor-mode": "no"
+      "hypervisor-mode": "no",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_FREE_VRAM",
@@ -1465,7 +1589,9 @@
           "gpu-agent": "stats.vram_usage.free_vram",
           "amd-smi": "mem_usage.free_vram"
         }
-      ]
+      ],
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_TOTAL_VISIBLE_VRAM",
@@ -1489,7 +1615,9 @@
           "gpu-agent": "stats.vram_usage.total_visible_vram",
           "amd-smi": "mem_usage.total_visible_vram"
         }
-      ]
+      ],
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_USED_VISIBLE_VRAM",
@@ -1513,7 +1641,9 @@
           "gpu-agent": "stats.vram_usage.used_visible_vram",
           "amd-smi": "mem_usage.used_visible_vram"
         }
-      ]
+      ],
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_FREE_VISIBLE_VRAM",
@@ -1537,7 +1667,9 @@
           "gpu-agent": "stats.vram_usage.free_visible_vram",
           "amd-smi": "mem_usage.free_visible_vram"
         }
-      ]
+      ],
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1
     },
     {
       "name": "GPU_TOTAL_GTT",
@@ -1629,7 +1761,10 @@
           "amd-smi": "throttle.accumulation_counter"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_PROCESSOR_HOT_RESIDENCY_ACCUMULATED",
@@ -1651,7 +1786,10 @@
           "amd-smi": "throttle.prochot_accumulated"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_PPT_RESIDENCY_ACCUMULATED",
@@ -1672,7 +1810,10 @@
           "amd-smi": "throttle.ppt_accumulated"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_SOCKET_THERMAL_RESIDENCY_ACCUMULATED",
@@ -1694,7 +1835,10 @@
           "amd-smi": "metrics_info.socket_thm_residency_acc"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_VR_THERMAL_RESIDENCY_ACCUMULATED",
@@ -1716,7 +1860,10 @@
           "amd-smi": "metrics_info.vr_thm_residency_acc"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_HBM_THERMAL_RESIDENCY_ACCUMULATED",
@@ -1738,7 +1885,10 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "skip-validation": "yes"
+      "skip-validation": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_GFX_BUSY_INSTANTANEOUS",
@@ -1758,7 +1908,8 @@
           "amd-smi": "usage.gfx_busy_inst.xcp_{partition_id}"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VCN_BUSY_INSTANTANEOUS",
@@ -1778,7 +1929,10 @@
           "amd-smi": "usage.vcn_busy.xcp_{partition_id}"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_JPEG_BUSY_INSTANTANEOUS",
@@ -1798,7 +1952,10 @@
           "amd-smi": "usage.jpeg_busy_inst.xcp_{partition_id}"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_ECC_CORRECT_TOTAL",
@@ -1824,7 +1981,9 @@
           "amd-smi": "ecc.total_correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_TOTAL",
@@ -1850,7 +2009,9 @@
           "amd-smi": "ecc.total_uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_MCA",
@@ -1876,7 +2037,9 @@
           "amd-smi": "ecc_blocks.MCA.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_MCA",
@@ -1902,7 +2065,9 @@
           "amd-smi": "ecc_blocks.MCA.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_VCN",
@@ -1928,7 +2093,9 @@
           "amd-smi": "ecc_blocks.VCN.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_VCN",
@@ -1954,7 +2121,9 @@
           "amd-smi": "ecc_blocks.VCN.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_JPEG",
@@ -1980,7 +2149,9 @@
           "amd-smi": "ecc_blocks.JPEG.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_JPEG",
@@ -2006,7 +2177,9 @@
           "amd-smi": "ecc_blocks.JPEG.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_IH",
@@ -2032,7 +2205,9 @@
           "amd-smi": "ecc_blocks.IH.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_IH",
@@ -2058,7 +2233,9 @@
           "amd-smi": "ecc_blocks.IH.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_MPIO",
@@ -2084,7 +2261,9 @@
           "amd-smi": "ecc_blocks.MPIO.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_MPIO",
@@ -2110,7 +2289,9 @@
           "amd-smi": "ecc_blocks.MPIO.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_SDMA",
@@ -2136,7 +2317,9 @@
           "amd-smi": "ecc_blocks.SDMA.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_SDMA",
@@ -2162,7 +2345,9 @@
           "amd-smi": "ecc_blocks.SDMA.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_GFX",
@@ -2188,7 +2373,9 @@
           "amd-smi": "ecc_blocks.GFX.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_GFX",
@@ -2214,7 +2401,9 @@
           "amd-smi": "ecc_blocks.GFX.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_MMHUB",
@@ -2240,7 +2429,9 @@
           "amd-smi": "ecc_blocks.MMHUB.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_MMHUB",
@@ -2266,7 +2457,9 @@
           "amd-smi": "ecc_blocks.MMHUB.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_ATHUB",
@@ -2292,7 +2485,9 @@
           "amd-smi": "ecc_blocks.ATHUB.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_ATHUB",
@@ -2318,7 +2513,9 @@
           "amd-smi": "ecc_blocks.ATHUB.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_BIF",
@@ -2344,7 +2541,9 @@
           "amd-smi": "ecc_blocks.PCIE_BIF.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_BIF",
@@ -2370,7 +2569,9 @@
           "amd-smi": "ecc_blocks.PCIE_BIF.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_HDP",
@@ -2396,7 +2597,9 @@
           "amd-smi": "ecc_blocks.HDP.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_HDP",
@@ -2422,7 +2625,9 @@
           "amd-smi": "ecc_blocks.HDP.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_XGMI_WAFL",
@@ -2448,7 +2653,9 @@
           "amd-smi": "ecc_blocks.XGMI_WAFL.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_XGMI_WAFL",
@@ -2474,7 +2681,9 @@
           "amd-smi": "ecc_blocks.XGMI_WAFL.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_DF",
@@ -2500,7 +2709,9 @@
           "amd-smi": "ecc_blocks.DF.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_DF",
@@ -2526,7 +2737,9 @@
           "amd-smi": "ecc_blocks.DF.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_SMN",
@@ -2552,7 +2765,9 @@
           "amd-smi": "ecc_blocks.SMN.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_SMN",
@@ -2578,7 +2793,9 @@
           "amd-smi": "ecc_blocks.SMN.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_SEM",
@@ -2604,7 +2821,9 @@
           "amd-smi": "ecc_blocks.SEM.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_SEM",
@@ -2630,7 +2849,9 @@
           "amd-smi": "ecc_blocks.SEM.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_MP0",
@@ -2656,7 +2877,9 @@
           "amd-smi": "ecc_blocks.MP0.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_MP0",
@@ -2682,7 +2905,9 @@
           "amd-smi": "ecc_blocks.MP0.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_MP1",
@@ -2708,7 +2933,9 @@
           "amd-smi": "ecc_blocks.MP1.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_MP1",
@@ -2734,7 +2961,9 @@
           "amd-smi": "ecc_blocks.MP1.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_FUSE",
@@ -2760,7 +2989,9 @@
           "amd-smi": "ecc_blocks.FUSE.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_FUSE",
@@ -2786,7 +3017,9 @@
           "amd-smi": "ecc_blocks.FUSE.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_CORRECT_UMC",
@@ -2812,7 +3045,9 @@
           "amd-smi": "ecc_blocks.UMC.correctable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_UNCORRECT_UMC",
@@ -2838,7 +3073,9 @@
           "amd-smi": "ecc_blocks.UMC.uncorrectable_count"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_XGMI_NBR_0_NOP_TX",
@@ -3081,7 +3318,9 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15
     },
     {
       "name": "GPU_XGMI_NBR_1_TX_THRPUT",
@@ -3108,7 +3347,9 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15
     },
     {
       "name": "GPU_XGMI_NBR_2_TX_THRPUT",
@@ -3135,7 +3376,9 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15
     },
     {
       "name": "GPU_XGMI_NBR_3_TX_THRPUT",
@@ -3162,7 +3405,9 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15
     },
     {
       "name": "GPU_XGMI_NBR_4_TX_THRPUT",
@@ -3189,7 +3434,9 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15
     },
     {
       "name": "GPU_XGMI_NBR_5_TX_THRPUT",
@@ -3216,7 +3463,9 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15
     },
     {
       "name": "GPU_XGMI_LINK_RX",
@@ -3236,7 +3485,9 @@
       "requires-multi-gpu": true,
       "type": {
         "contingent": "yes"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15
     },
     {
       "name": "GPU_XGMI_LINK_TX",
@@ -3256,7 +3507,9 @@
       "requires-multi-gpu": true,
       "type": {
         "contingent": "yes"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.15
     },
     {
       "name": "GPU_PROF_GRBM_GUI_ACTIVE",
@@ -4299,7 +4552,8 @@
           "hypervisor-mode": "yes"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "PCIE_TX",
@@ -4322,7 +4576,8 @@
           "hypervisor-mode": "yes"
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "PCIE_BIDIRECTIONAL_BANDWIDTH",
@@ -4365,7 +4620,10 @@
           "gpu-agent": "",
           "amd-smi": "throttle.hbm_thermal_violation_activity"
         }
-      ]
+      ],
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_PPT_RESIDENCY_PERCENTAGE",
@@ -4387,7 +4645,10 @@
           "gpu-agent": "",
           "amd-smi": "throttle.ppt_violation_activity"
         }
-      ]
+      ],
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_PROCESSOR_HOT_RESIDENCY_PERCENTAGE",
@@ -4412,7 +4673,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_SOCKET_THERMAL_RESIDENCY_PERCENTAGE",
@@ -4437,7 +4701,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_VR_THERMAL_RESIDENCY_PERCENTAGE",
@@ -4462,7 +4729,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_POWER_ACCUMULATED",
@@ -4487,7 +4757,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_THERMAL_ACCUMULATED",
@@ -4512,7 +4785,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_LOW_UTILIZATION_ACCUMULATED",
@@ -4537,7 +4813,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_TOTAL_ACCUMULATED",
@@ -4562,7 +4841,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_THERMAL_PERCENTAGE",
@@ -4588,7 +4870,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_POWER_PERCENTAGE",
@@ -4614,7 +4899,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_LOW_UTILIZATION_PERCENTAGE",
@@ -4640,7 +4928,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_TOTAL_PERCENTAGE",
@@ -4666,7 +4957,10 @@
       ],
       "exporter-support": {
         "ini": "v1.4.2"
-      }
+      },
+      "highres-tier": "fast",
+      "highres-tolerance": 0.1,
+      "highres-known-zero-at-idle": true
     },
     {
       "name": "GPU_VRAM_MAX_BANDWIDTH",
@@ -4682,7 +4976,10 @@
             "MI308X",
             "MI300X-VF",
             "MI350X",
-            "MI350P"
+            "MI350P",
+            "R9700S",
+            "W7900",
+            "R7900XTX"
           ],
           "amd-smi": "",
           "gpu-agent": ""
@@ -4714,7 +5011,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_BIF",
@@ -4740,7 +5039,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_DF",
@@ -4766,7 +5067,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_FUSE",
@@ -4792,7 +5095,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_GFX",
@@ -4818,7 +5123,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_HDP",
@@ -4844,7 +5151,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_IH",
@@ -4870,7 +5179,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_JPEG",
@@ -4896,7 +5207,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_MCA",
@@ -4922,7 +5235,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_MMHUB",
@@ -4948,7 +5263,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_MP0",
@@ -4974,7 +5291,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_MP1",
@@ -5000,7 +5319,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_MPIO",
@@ -5026,7 +5347,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_SDMA",
@@ -5052,7 +5375,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_SEM",
@@ -5078,7 +5403,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_SMN",
@@ -5104,7 +5431,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_TOTAL",
@@ -5130,7 +5459,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_UMC",
@@ -5156,7 +5487,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_VCN",
@@ -5182,7 +5515,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     },
     {
       "name": "GPU_ECC_DEFERRED_XGMI_WAFL",
@@ -5208,7 +5543,9 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "highres-tier": "slow",
+      "highres-tolerance": 0.05
     }
   ]
 }

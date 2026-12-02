@@ -35,6 +35,7 @@ import lib.amdgpu as amdgpu
 import lib.common as common
 import lib.spec_util as spec_util
 from lib.util import K8Helper
+import lib.test_runner_util as tr_util
 
 Logger = logging.getLogger("k8.test_driver_deviceplugin")
 
@@ -860,6 +861,213 @@ def test_gpu_health_restore_after_error_clear(request, gpu_cluster, deviceconfig
     K8Helper.triage(environment, ctxt['podStatus'] == K8Helper.PodStatus.RUNNING,
                     f"Workload failed after health restore: {ctxt}")
     local_workload_ctxts.append(ctxt)
+
+@pytest.mark.level2
+def test_deviceplugin_allocatable_update_after_ecc_clear(request, gpu_cluster, deviceconfig_install, environment):
+    """Verify device-plugin updates amd.com/gpu allocatable within timeout after ECC errors are cleared.
+
+    Validates the timing of device-plugin reconciliation after GPU health transitions
+    from unhealthy→healthy via ECC error injection and restore.
+
+    metricsclient / SetError is a test-infra utility, NOT a product feature.
+    Failures in precondition setup or ECC injection are classified as INFRA by
+    calling pytest.skip() with an [INFRA] prefix — they do not mask product bugs.
+    Only Phase 3 (allocatable propagation timeout) and Phase 4 (workload scheduling)
+    are product failures.
+
+    TC-DP-040
+    """
+    global Logger
+
+    ALLOCATABLE_RESTORE_TIMEOUT = 900  # 15 min — covers worst-case on MI350X/MI325X
+    POLL_INTERVAL = 15
+
+    namespace = environment.gpu_operator_namespace
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    K8Helper.triage(environment, ret_code == 0, "Error while getting gpu-nodes from k8-cluster")
+    K8Helper.triage(environment, len(gpu_nodes) > 0, "No nodes with AMD/GPU found in the cluster")
+
+    gpu_node = gpu_nodes[0]
+    node_name = k8_util.k8_get_node_hostname(gpu_node)
+
+    # --- Exporter configmap for TC-DP-040 ---
+    # Debug.EnableAPI: unlocks the metricsclient SetError gRPC call for ECC injection.
+    # HealthService.Enable: makes the exporter write metricsexporter.amd.com.gpu.N.state
+    #   node labels (not annotations — the exporter uses all-dots label keys).
+    # HealthThresholds (threshold=0 for all ECC fields): required for the exporter to
+    #   classify GPUs as unhealthy at all. Without thresholds the HealthService has no
+    #   basis to report "unhealthy" and the label is never written. Threshold=0 means
+    #   any injected count (ECC_INJECT_COUNT=11) exceeds the threshold (strict >)
+    #   and flips the GPU to unhealthy.
+    configmap = {
+        "CommonConfig": {
+            "Debug": {"EnableAPI": True},
+            "HealthService": {"Enable": True},
+        },
+        "GPUConfig": {
+            "HealthThresholds": {field: 0 for field in tr_util.ECC_INJECT_FIELDS},
+        },
+    }
+    configmap_name = "config-dp040-enableapi"
+    configmap_file = os.path.join(environment.logdir, f"{configmap_name}.json")
+    with open(configmap_file, "w") as fp:
+        fp.write(json.dumps(configmap, indent=4))
+    k8_util.k8_delete_configmap(namespace, configmap_name)
+    ret_code, _, ret_stderr = k8_util.k8_create_configmap(
+        namespace, configmap_name, configmap_file, "config.json")
+    K8Helper.triage(environment, ret_code == 0,
+                    f"Failed to create EnableAPI configmap: {ret_stderr.strip()}")
+
+    saved_configs = {}
+
+    def _restore_config():
+        for spec_name, tcfg in deviceconfig_install.test_cfg_map.items():
+            prev = saved_configs.get(spec_name)
+            if prev is None:
+                tcfg.pop('metricsExporter.config', None)
+            else:
+                tcfg['metricsExporter.config'] = prev
+            cr_spec = spec_util.generate_k8_deviceconfig_cr(environment.gpu_operator_version, tcfg)
+            k8_util.k8_modify_deviceconfig_cr(cr_spec)
+        k8_util.k8_delete_configmap(namespace, configmap_name)
+    request.addfinalizer(_restore_config)
+
+    for spec_name, tcfg in deviceconfig_install.test_cfg_map.items():
+        saved_configs[spec_name] = tcfg.get('metricsExporter.config')
+        tcfg['metricsExporter.config'] = configmap_name
+        cr_spec = spec_util.generate_k8_deviceconfig_cr(environment.gpu_operator_version, tcfg)
+        ret_code, _, ret_stderr = k8_util.k8_modify_deviceconfig_cr(cr_spec)
+        K8Helper.triage(environment, ret_code == 0,
+                        "Failed to patch DeviceConfig for EnableAPI")
+
+    def _restore_ecc():
+        Logger.info("Finalizer: restoring ECC errors (test-infra cleanup)")
+        tr_util.restore_ecc_errors(namespace, gpu_id="0")
+    request.addfinalizer(_restore_ecc)
+
+    # Wait for exporter to reload with EnableAPI + HealthThresholds
+    time.sleep(30)
+
+    # --- Precondition: GPU 0 must not be stuck unhealthy after ECC restore ---
+    # The exporter writes metricsexporter.amd.com.gpu.0.state as a node LABEL (not
+    # annotation) and only when the GPU is unhealthy. Absence means healthy. So we
+    # zero ECC fields and verify the label is not "unhealthy" — if it is, stale ECC
+    # or the exporter is stuck; we cannot measure a clean unhealthy→healthy transition.
+    health_label = "metricsexporter.amd.com.gpu.0.state"
+    _restore_ecc()
+    health_init = "unhealthy"  # pessimistic default; absence (None) means healthy
+    for _ in range(6):
+        time.sleep(10)
+        health_init = k8_util.k8_get_node_gpu_state_annotation(node_name, gpu_id="0")
+        if health_init != "unhealthy":
+            break
+    if health_init == "unhealthy":
+        pytest.skip(
+            f"[INFRA] GPU 0 on {node_name} still reports unhealthy (label '{health_label}') "
+            f"after ECC restore — stale ECC errors or exporter stuck; "
+            f"cannot validate device-plugin timing")
+
+    # Wait for allocatable to fully stabilise before recording baseline
+    cap_before, alloc_before = 0, 0
+    for _ in range(12):
+        time.sleep(10)
+        cap_before, alloc_before = k8_util.k8_get_node_gpu_capacity(node_name)
+        if cap_before > 0 and alloc_before == cap_before:
+            break
+    if alloc_before == 0 or alloc_before != cap_before:
+        pytest.skip(
+            f"[INFRA] GPUs not at full capacity on {node_name} "
+            f"(capacity={cap_before}, allocatable={alloc_before}) — cluster not ready or prior injection still active")
+    Logger.info(f"Baseline: capacity={cap_before}, allocatable={alloc_before}")
+
+    # --- Phase 1: inject ECC errors on GPU 0 — INFRA skip if injection fails ---
+    # Inject targets GPU 0 specifically; allocatable should drop by exactly 1.
+    Logger.info("Phase 1: injecting ECC errors on GPU 0 (19 fields, count=11)")
+    ret_code, _, ret_stderr = tr_util.inject_ecc_errors(namespace, gpu_id="0")
+    if ret_code != 0:
+        pytest.skip(
+            f"[INFRA] metricsclient ECC injection failed — test-infra error, "
+            f"not a product failure: {ret_stderr}")
+
+    health_injected = None
+    alloc_injected = alloc_before
+    for _ in range(12):
+        time.sleep(10)
+        health_injected = k8_util.k8_get_node_gpu_state_annotation(node_name, gpu_id="0")
+        _, alloc_injected = k8_util.k8_get_node_gpu_capacity(node_name)
+        if health_injected == "unhealthy" and alloc_injected < alloc_before:
+            break
+
+    if health_injected != "unhealthy":
+        pytest.skip(
+            f"[INFRA] GPU 0 did not become unhealthy after ECC injection "
+            f"(health={health_injected}) — EnableAPI not effective or "
+            f"metricsclient not functioning; test-infra issue, not a product failure")
+
+    Logger.info(f"After injection: health={health_injected}, allocatable={alloc_injected} "
+                f"(expected {alloc_before - 1})")
+    # GPU 0 unhealthy → allocatable drops by exactly 1 (not all GPUs)
+    K8Helper.triage(environment, alloc_injected == alloc_before - 1,
+                    f"Expected allocatable={alloc_before - 1} after GPU 0 unhealthy, "
+                    f"got {alloc_injected}")
+
+    # --- Phase 2: restore ECC, start timer immediately at clear point ---
+    Logger.info("Phase 2: restoring ECC errors on GPU 0 — timer starts now")
+    tr_util.restore_ecc_errors(namespace, gpu_id="0")
+    t_restore = time.time()  # timer anchored at ECC clear, before health polling
+
+    # Confirm exporter reflects healthy — INFRA skip if still unhealthy after timeout.
+    # The exporter removes the health label when the GPU is healthy, so None = healthy.
+    health_after = "unhealthy"  # pessimistic default; None means label absent = healthy
+    for _ in range(12):
+        time.sleep(10)
+        health_after = k8_util.k8_get_node_gpu_state_annotation(node_name, gpu_id="0")
+        if health_after != "unhealthy":
+            break
+    if health_after == "unhealthy":
+        pytest.skip(
+            f"[INFRA] GPU 0 did not return to healthy after ECC restore "
+            f"(health label still 'unhealthy') — metricsclient/exporter not functioning")
+    Logger.info(f"metricsclient: GPU 0 healthy at t={int(time.time()-t_restore)}s after ECC clear")
+
+    # --- Phase 3: measure device-plugin allocatable propagation — PRODUCT failure if timeout ---
+    Logger.info(f"Phase 3: polling allocatable (timeout={ALLOCATABLE_RESTORE_TIMEOUT}s, "
+                f"interval={POLL_INTERVAL}s) — timer anchored at ECC clear")
+    alloc_restored = 0
+    while time.time() - t_restore < ALLOCATABLE_RESTORE_TIMEOUT:
+        _, alloc_restored = k8_util.k8_get_node_gpu_capacity(node_name)
+        elapsed = int(time.time() - t_restore)
+        Logger.info(f"  t={elapsed}s since ECC clear: allocatable={alloc_restored} "
+                    f"(target={alloc_before})")
+        if alloc_restored >= alloc_before:
+            break
+        time.sleep(POLL_INTERVAL)
+
+    elapsed_total = int(time.time() - t_restore)
+    K8Helper.triage(environment, alloc_restored >= alloc_before,
+                    f"[PRODUCT] Device-plugin did not restore allocatable within "
+                    f"{ALLOCATABLE_RESTORE_TIMEOUT}s of ECC clear "
+                    f"(elapsed={elapsed_total}s, got={alloc_restored}, expected={alloc_before})")
+    Logger.info(f"Device-plugin allocatable propagation: {elapsed_total}s "
+                f"(ECC clear → allocatable={alloc_restored})")
+
+    # --- Phase 4: verify workload is schedulable — PRODUCT failure if not ---
+    Logger.info("Phase 4: deploying workload to confirm GPU 0 is schedulable")
+    local_workload_ctxts = []
+
+    def _cleanup_workload():
+        for ctxt in local_workload_ctxts:
+            K8Helper.workload_operation(environment, K8Helper.WorkloadOp.STOP_WORKLOAD, **ctxt)
+    request.addfinalizer(_cleanup_workload)
+
+    params = {"node_name": node_name, "num_gpu_reqd": 1, "workload_selection": "busybox-workload"}
+    ctxt = K8Helper.workload_operation(environment, K8Helper.WorkloadOp.START_WORKLOAD, **params)
+    local_workload_ctxts.append(ctxt)
+    K8Helper.triage(environment, ctxt['podStatus'] == K8Helper.PodStatus.RUNNING,
+                    f"[PRODUCT] Workload not schedulable after allocatable restored: {ctxt}")
+    Logger.info(f"Workload Running — device-plugin allocatable validated end-to-end "
+                f"in {elapsed_total}s from ECC clear")
+
 
 
 def test_deviceplugin_restarts_after_driver_reload(request, gpu_cluster, deviceconfig_install, environment, inbox_driver_skip):

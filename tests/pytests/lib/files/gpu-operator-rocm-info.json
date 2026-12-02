@@ -75,6 +75,10 @@
         {
             "rocm-version" : "31.60",
             "amdgpu-driver-version" : "7.1.9.31600000"
+        },
+        {
+            "rocm-version" : "31.70",
+            "amdgpu-driver-version" : "7.2.3.31700000"
         }
     ]
 }

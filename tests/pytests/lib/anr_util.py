@@ -27,6 +27,7 @@ import lib.k8_util as k8_util
 import lib.amdgpu as amdgpu_util
 import lib.spec_util as spec_util
 from lib.util import K8Helper
+from lib.framework import TestRunnerFramework
 from datetime import datetime
 from kubernetes import client, watch
 import urllib3.exceptions
@@ -116,12 +117,12 @@ def get_framework_and_recipe(gpu_cluster, gpu_node, default_timeout=600):
         recipes = tr_support.get("agfhc_recipes") or ["gfx_lvl1"]
         agfhc_timeouts = _RECIPE_TIMEOUTS.get("AGFHC", {})
         recipe = min(recipes, key=lambda r: agfhc_timeouts.get(r, default_timeout))
-        return "AGFHC", recipe, agfhc_timeouts.get(recipe, default_timeout) + _RECIPE_OVERHEAD_SECONDS
+        return TestRunnerFramework.AGFHC, recipe, agfhc_timeouts.get(recipe, default_timeout) + _RECIPE_OVERHEAD_SECONDS
     if tr_support.get("rvs", False):
         recipes = tr_support.get("rvs_recipes") or ["babel"]
         rvs_timeouts = _RECIPE_TIMEOUTS.get("RVS", {})
         recipe = min(recipes, key=lambda r: rvs_timeouts.get(r, default_timeout))
-        return "RVS", recipe, rvs_timeouts.get(recipe, default_timeout) + _RECIPE_OVERHEAD_SECONDS
+        return TestRunnerFramework.RVS, recipe, rvs_timeouts.get(recipe, default_timeout) + _RECIPE_OVERHEAD_SECONDS
     pytest.skip(f"No test-runner framework (RVS/AGFHC) supported on {cluster_node.gpu_series}")
 
 def get_worker_nodes(gpu_nodes, all=False, strict=False):
@@ -599,7 +600,7 @@ def cleanup_workflow(deviceconfig_install, environment, condition_type, config_o
             del tcfg['remediationWorkflow.config']
         # Restore testerImage to the fixture default (RVS test-runner) so that
         # tests which override it (e.g. to AGFHC) don't leak into subsequent tests,
-        # and tests that don't override it still get a valid image (testerImage fallback).
+        # and tests that don't override it still get a valid image (GPUOP-975).
         tcfg['remediationWorkflow.testerImage.repository'] = images.get('testRunner.image.repository')
         tcfg['remediationWorkflow.testerImage.version'] = images.get('testRunner.image.version')
         custom_taints = tcfg.get('remediationWorkflow.nodeRemediationTaints', [])

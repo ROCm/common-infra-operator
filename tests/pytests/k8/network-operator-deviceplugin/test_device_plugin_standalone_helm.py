@@ -1496,24 +1496,29 @@ def test_helm_upgrade_rollingupdate_strategy(gpu_cluster, images, environment, c
         f"Revision did not increment: before={revision_before} after={revision_after}"
     LOG.info("After RollingUpdate upgrade: revision=%d", revision_after)
 
-    # 5) Wait for rolling update to complete
+    # 5) Wait for rolling update to complete.
+    # Use k8_wait_for_daemonset_rollout (not k8_wait_for_daemonset_ready) so we
+    # also gate on updated_number_scheduled == desired: a DaemonSet can be "ready"
+    # (number_ready >= desired) while old pods are still running and new ones roll
+    # in, causing the image assertion at step 6b to race and find stale images.
     # NOTE: VM pods may get stuck in init (waiting for ionic driver/multus)
-    # so we check that at least the BM pods are ready
+    # so we accept that BM-node count is the minimum bar.
     for ds_name in _daemonset_names(ns):
-        ok = k8_util.k8_wait_for_daemonset_ready(ds_name, ns,
-                                                 timeout=ds_timeout * 2)
+        ok = k8_util.k8_wait_for_daemonset_rollout(ds_name, ns,
+                                                   timeout=ds_timeout * 2)
         if not ok:
             _, ds_obj = k8_util.k8_get_daemonset(ds_name, ns)
             ds_status = (ds_obj or {}).get("status", {})
             desired = ds_status.get("desired_number_scheduled", 0) or 0
+            updated = ds_status.get("updated_number_scheduled", 0) or 0
             ready = ds_status.get("number_ready", 0) or 0
             nic_node_count = len(nic_nodes)
-            LOG.warning("DaemonSet %s: desired=%d ready=%d (BM nodes=%d). "
+            LOG.warning("DaemonSet %s rollout: desired=%d updated=%d ready=%d (BM nodes=%d). "
                         "VM pods may be stuck in init (missing ionic driver/multus).",
-                        ds_name, desired, ready, nic_node_count)
-            # At minimum, BM node pods should be ready
-            assert ready >= nic_node_count, \
-                f"DaemonSet {ds_name}: only {ready}/{desired} ready, " \
+                        ds_name, desired, updated, ready, nic_node_count)
+            # At minimum, BM node pods should be updated and ready
+            assert updated >= nic_node_count and ready >= nic_node_count, \
+                f"DaemonSet {ds_name}: only {updated}/{desired} updated, {ready}/{desired} ready; " \
                 f"expected at least {nic_node_count} (BM nodes)"
 
     # Check pods - only BM node pods need to be Running

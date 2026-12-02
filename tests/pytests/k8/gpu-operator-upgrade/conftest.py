@@ -30,6 +30,11 @@ from lib.util import K8Helper
 Logger = logging.getLogger("k8.gpu-operator.upgrade.conftest")
 
 @pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
+@pytest.fixture(scope="session")
 def base_version(request):
     """Get base version from pytest command line option"""
     base_ver = request.config.getoption("--base-version")
@@ -54,6 +59,9 @@ def base_images(request, environment, all_image_versions, base_version):
         pytest.fail(f"Base version '{base_version}' not found for {operator_type}. Available: {available}")
 
     base_imgs = all_image_versions[operator_type][base_version]
+    # all_image_versions stores {op_name: flat_info_dict}; extract the GPU sub-dict
+    if isinstance(base_imgs.get(operator_type), dict):
+        base_imgs = base_imgs[operator_type]
     Logger.info(f"Using base version images: {base_version}")
     return base_imgs
 
@@ -212,3 +220,18 @@ def base_deviceconfig_install(gpu_cluster, base_images, base_version, base_gpu_o
     for devcfg_name, _ in device_cfg_info.items():
         k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
     return
+
+
+def pytest_configure(config):
+    import yaml
+    from pathlib import Path
+    suite_yaml = Path(__file__).parent / "suite.yaml"
+    if suite_yaml.exists():
+        new_res = yaml.safe_load(suite_yaml.read_text()).get("resources", {})
+        _pri = {"required": 2, "optional": 1, "none": 0}
+        existing = getattr(config, '_suite_resources', {})
+        merged = dict(existing)
+        for _k, _v in new_res.items():
+            if _pri.get(_v, 0) > _pri.get(merged.get(_k, "none"), 0):
+                merged[_k] = _v
+        config._suite_resources = merged

@@ -43,12 +43,46 @@ def pytest_html_report_title(report):
     report.title = "AMD Exporter Docker Container Validation Test Results"
 
 
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
+import json
+
+
 @pytest.fixture(scope="module")
-def run_exporter_docker_container(gpu_cluster, images, environment):
+def reference_config(environment):
+    """Download and provide the reference configuration for AMD Metrics Exporter.
+
+    Downloads the canonical example config.json from the ROCm
+    device-metrics-exporter repository at runtime — always current, never stale.
+
+    Yields:
+        tuple: (config_json_file_path, config_data_dict)
+    """
+    config_json_file = os.path.join(environment.logdir, "reference-config.json")
+    config_data = {}
+    try:
+        url = "https://raw.githubusercontent.com/ROCm/device-metrics-exporter/refs/heads/main/example/config.json"
+        resp = requests.get(url, timeout=30)
+        K8Helper.triage(environment, (resp.status_code == 200), "Failed to download reference config.json file")
+        with open(config_json_file, "wb") as fp:
+            fp.write(resp.content)
+        with open(config_json_file) as fp:
+            config_data = json.load(fp)
+    except Exception as ae:
+        Logger.error(f"Failed to download config.json from {url}, error : {ae}")
+    K8Helper.triage(environment, (os.path.exists(config_json_file)), "Failed to download reference config.json file")
+    yield (config_json_file, config_data)
+
+
+@pytest.fixture(scope="module")
+def run_exporter_docker_container(gpu_cluster, images, reference_config, environment):
     """
     Deploy AMD Metrics Exporter Docker container to all GPU nodes.
 
-    Setup: pulls the image, creates /tmp/etc/metrics with a reference config,
+    Setup: pulls the image, creates /tmp/etc/metrics with the reference config,
     and starts the container in daemon mode with GPU device passthrough.
 
     Teardown: stops and removes the container.
@@ -72,16 +106,7 @@ def run_exporter_docker_container(gpu_cluster, images, environment):
             if entry['name'] == secret_name:
                 registry_credentials = (entry["username"], entry["password"])
 
-    config_json_file = os.path.join(environment.logdir, "reference-config.json")
-    try:
-        url = "https://raw.githubusercontent.com/ROCm/device-metrics-exporter/refs/heads/main/example/config.json"
-        resp = requests.get(url, timeout=30)
-        K8Helper.triage(environment, (resp.status_code == 200), "Failed to download reference config.json file")
-        with open(config_json_file, "wb") as fp:
-            fp.write(resp.content)
-    except Exception as ae:
-        Logger.error(f"Failed to download config.json from {url}, error : {ae}")
-
+    config_json_file, _ = reference_config
     K8Helper.triage(environment, (os.path.exists(config_json_file)), "Failed to download reference config.json file")
     remote_file = "/tmp/etc/metrics/config.json"
 

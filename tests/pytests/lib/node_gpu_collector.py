@@ -35,6 +35,7 @@ from typing import Dict, List, Tuple
 from lib import common
 import lib.k8_util as k8_util
 import lib.amdgpu as amdgpu_util
+import lib.amdnic as amdnic_util
 
 Logger = logging.getLogger("lib.node_gpu_collector")
 
@@ -141,6 +142,59 @@ def collect_gpu_hardware_info_by_lspci(k8_cluster, node_name: str) -> Dict:
                 )
 
     Logger.info(f"Node {node_name}: Found {len(hardware_info['gpus'])} AMD GPU(s)")
+
+    return hardware_info
+
+
+def collect_nic_hardware_info_by_lspci(k8_cluster, node_name: str) -> Dict:
+    """Collect AMD Pensando NIC information using lspci (vendor 1dd8)."""
+    hardware_info = {"nics": []}
+
+    cmd = ["lspci", "-nn", "-d", f"{amdnic_util.NIC_VENDOR_ID}:"]
+    result = k8_util.run_command_on_node(k8_cluster, node_name, cmd)
+
+    if result is None:
+        Logger.error(f"run_command_on_node returned None for node {node_name} (NIC lspci)")
+        return hardware_info
+
+    ret_code, output = result
+
+    if ret_code != 0:
+        Logger.error(f"Failed to run lspci -d {amdnic_util.NIC_VENDOR_ID}: on node {node_name}")
+        return hardware_info
+
+    if not output:
+        Logger.debug(f"Node {node_name} does not have any AMD Pensando NIC devices")
+        return hardware_info
+
+    full_pattern = r"([0-9a-fA-F:\.]+)\s+(.*?):\s+(.*)\[{vendor}:([0-9a-fA-F]{{4}})\]".format(
+        vendor=amdnic_util.NIC_VENDOR_ID
+    )
+
+    for line in output.split("\n"):
+        if not line:
+            continue
+        match = re.search(full_pattern, line)
+        if match:
+            pci_addr = match.group(1)
+            device_type = match.group(2).strip()
+            description = match.group(3).strip()
+            device_id = match.group(4)
+            nic_series = amdnic_util.get_amdnic_device_series(device_id)
+            nic_type = amdnic_util.get_amdnic_device_type(device_id)
+            hardware_info["nics"].append({
+                "pci_address": pci_addr,
+                "device_id": device_id,
+                "device_type": device_type,
+                "description": description,
+                "nic_series": nic_series,
+                "nic_function_type": nic_type,
+                "full_line": line.strip(),
+            })
+
+    pf_count = sum(1 for n in hardware_info["nics"] if n["nic_function_type"] == "pf")
+    vf_count = sum(1 for n in hardware_info["nics"] if n["nic_function_type"] == "vf")
+    Logger.info(f"Node {node_name}: Found {pf_count} PF + {vf_count} VF AMD NIC(s)")
 
     return hardware_info
 
@@ -1113,22 +1167,40 @@ def populate_cluster_node_with_gpu_info(k8_cluster, cluster_node, node_name: str
             cluster_node.num_gpus = total_partitions
         else:
             cluster_node.num_gpus = len(hw_info["gpus"])
-        cluster_node.num_physical_gpus = len(hw_info["gpus"])  # not declared on cluster_node; read with getattr
+        cluster_node.num_physical_gpus = len(hw_info["gpus"])
     else:
         cluster_node.device_id = None
         cluster_node.gpu_series = None
         cluster_node.num_gpus = 0
 
 
-def populate_all_cluster_nodes_with_gpu_info(k8_cluster):
+def populate_cluster_node_with_nic_info(k8_cluster, cluster_node, node_name: str):
+    """Populate a cluster_node with AMD Pensando NIC information via lspci."""
+    nic_info = collect_nic_hardware_info_by_lspci(k8_cluster, node_name)
+    pf_nics = [n for n in nic_info.get("nics", []) if n["nic_function_type"] == "pf"]
+    vf_nics = [n for n in nic_info.get("nics", []) if n["nic_function_type"] == "vf"]
+
+    cluster_node.num_nics = len(pf_nics)
+    cluster_node.num_vnics = len(vf_nics)
+    if pf_nics:
+        cluster_node.nic_device_id = pf_nics[0]["device_id"]
+        cluster_node.nic_series = pf_nics[0]["nic_series"]
+    else:
+        cluster_node.nic_device_id = None
+        cluster_node.nic_series = None
+
+
+def populate_all_cluster_nodes_with_device_info(k8_cluster, require_gpu="required", require_nic="none"):
     """
-    Populate all cluster nodes with GPU and OS information.
+    Populate all cluster nodes with GPU, AINIC and OS information.
 
     This encapsulates the entire collection loop from gather_device_info fixture.
     Can be used by both pytest fixtures and standalone scripts.
 
     Args:
-        k8_cluster: K8 cluster object with nodes
+        k8_cluster:   K8 cluster object with nodes
+        require_gpu:  "required" (fail session if absent), "optional" (warn+continue), "none" (skip check)
+        require_nic:  "required" (fail session if absent), "optional" (warn+continue), "none" (skip check)
 
     Returns:
         Tuple of (success: bool, error_message: str)
@@ -1165,49 +1237,70 @@ def populate_all_cluster_nodes_with_gpu_info(k8_cluster):
         # Populate GPU information using shared helper
         populate_cluster_node_with_gpu_info(k8_cluster, cluster_node, node_name)
 
-    Logger.info(f"Populated {len(k8_nodes)} cluster node(s) with GPU information")
+        # Populate NIC information using shared helper
+        populate_cluster_node_with_nic_info(k8_cluster, cluster_node, node_name)
 
-    # Topology-aware GPU detection validation.
-    #
-    # Three supported topologies:
-    #   1. Single-node (OpenShift/K8s): control-plane node also runs GPU workloads.
-    #   2. Multi-node, all GPU nodes: all workers have GPUs.
-    #   3. Multi-node, VM master + GPU workers: master has no GPU (expected);
-    #      worker nodes must have GPUs.
-    #
-    # In topology 1, there are no worker nodes so we validate the master itself.
-    # In topologies 2/3, we validate the worker nodes.
-    worker_nodes = [n for n in k8_cluster.cluster_nodes if n.node_type == "worker"]
-    expected_gpu_nodes = worker_nodes if worker_nodes else list(k8_cluster.cluster_nodes)
+    Logger.info(f"Populated {len(k8_nodes)} cluster node(s) with GPU and NIC information")
 
-    # Warn about partial detection: series visible but GPU count came back zero.
-    # This usually means lspci/KFD found the device but the driver or KFD is not
-    # fully initialised — the node will appear broken to every test that uses it.
-    for node in expected_gpu_nodes:
-        if node.gpu_series and node.num_gpus == 0:
-            Logger.warning(
-                f"Node {node.host_name} ({node.ip_address}): gpu_series={node.gpu_series} "
-                f"detected but num_gpus=0 — check driver installation and KFD accessibility"
+    # --- GPU validation ---
+    if require_gpu != "none":
+        # Topology-aware: single-node clusters run workloads on the control-plane.
+        worker_nodes = [n for n in k8_cluster.cluster_nodes if n.node_type == "worker"]
+        expected_gpu_nodes = worker_nodes if worker_nodes else list(k8_cluster.cluster_nodes)
+
+        for node in expected_gpu_nodes:
+            if node.gpu_series and node.num_gpus == 0:
+                Logger.warning(
+                    f"Node {node.host_name} ({node.ip_address}): gpu_series={node.gpu_series} "
+                    f"detected but num_gpus=0 — check driver installation and KFD accessibility"
+                )
+
+        gpu_nodes_found = [n for n in expected_gpu_nodes if n.gpu_series and n.num_gpus > 0]
+        if not gpu_nodes_found:
+            node_summary = ", ".join(
+                f"{n.host_name}(series={n.gpu_series or 'none'}, gpus={n.num_gpus})"
+                for n in expected_gpu_nodes
             )
+            msg = (
+                f"GPU detection failed on all expected GPU nodes — no usable GPUs found. "
+                f"Check driver installation and KFD accessibility. "
+                f"Nodes checked: [{node_summary}]"
+            )
+            if require_gpu == "required":
+                return False, msg
+            else:
+                Logger.warning(f"No usable GPU nodes found (gpu=optional for this suite). {msg}")
+        else:
+            Logger.info(
+                f"GPU detection validated: {len(gpu_nodes_found)}/{len(expected_gpu_nodes)} "
+                f"expected GPU node(s) with usable GPUs"
+            )
+    else:
+        Logger.info("GPU requirement is 'none' for this suite — skipping GPU validation")
 
-    # Hard failure: none of the expected GPU nodes has a usable GPU.
-    # Every test that calls gpu_cluster.get_gpu_variants() or
-    # find_node_by_gpu_series() would fail with confusing errors; abort now.
-    gpu_nodes_found = [n for n in expected_gpu_nodes if n.gpu_series and n.num_gpus > 0]
-    if not gpu_nodes_found:
-        node_summary = ", ".join(
-            f"{n.host_name}(series={n.gpu_series or 'none'}, gpus={n.num_gpus})"
-            for n in expected_gpu_nodes
-        )
-        return False, (
-            f"GPU detection failed on all expected GPU nodes — no usable GPUs found. "
-            f"Check driver installation and KFD accessibility. "
-            f"Nodes checked: [{node_summary}]"
-        )
-
-    Logger.info(
-        f"GPU detection validated: {len(gpu_nodes_found)}/{len(expected_gpu_nodes)} "
-        f"expected GPU node(s) with usable GPUs"
-    )
+    # --- NIC validation ---
+    if require_nic != "none":
+        all_nodes = list(k8_cluster.cluster_nodes)
+        nic_nodes_found = [n for n in all_nodes if n.nic_series]
+        if not nic_nodes_found:
+            node_summary = ", ".join(
+                f"{n.host_name}(nic_series={n.nic_series or 'none'})"
+                for n in all_nodes
+            )
+            msg = (
+                f"NIC detection failed on all cluster nodes — no Pensando NIC found. "
+                f"Nodes checked: [{node_summary}]"
+            )
+            if require_nic == "required":
+                return False, msg
+            else:
+                Logger.warning(f"No NIC nodes found (nic=optional for this suite). {msg}")
+        else:
+            Logger.info(
+                f"NIC detection validated: {len(nic_nodes_found)}/{len(all_nodes)} "
+                f"node(s) with Pensando NIC"
+            )
+    else:
+        Logger.info("NIC requirement is 'none' for this suite — skipping NIC validation")
 
     return True, ""

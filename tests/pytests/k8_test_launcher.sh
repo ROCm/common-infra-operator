@@ -23,6 +23,7 @@ function usage() {
     echo "          --app <app-name>. Eq: gpu-operator, gpu-operator-exporter, gpu-operator-amdgpu-driver"
     echo "          --secrets secrets.json file"
     echo "          --amdgpu-driver-spec <driver-version-spec>"
+    echo "          --ionic-driver-spec <driver-version-spec>"
     echo "          --workload-selection <workload-name>"
     echo "          --image-manifest <path-to-image-manifest>"
     echo "          --deployment <mode>. Eq: k8, openshift, standalone, hypervisor (default: k8)"
@@ -47,6 +48,7 @@ TC_MODULE="ALL"
 TC_NAME="ALL"
 ENABLE_DEBUGGING="NA"
 DRIVER_SPEC="NA"
+IONIC_DRIVER_SPEC="NA"
 WORKLOAD_NAME="NA"
 TECH_SUPPORT_TOOL=${TECH_SUPPORT_TOOL:-"${PWD}/techsupport_dump.sh"}
 
@@ -115,6 +117,10 @@ function launch_pytest() {
     if [[ "${DRIVER_SPEC}" != "NA" ]];
     then
         CMD_OPT+=" --amdgpu-driver-spec ${DRIVER_SPEC}"
+    fi
+    if [[ "${IONIC_DRIVER_SPEC}" != "NA" ]];
+    then
+        CMD_OPT+=" --ionic-driver-spec ${IONIC_DRIVER_SPEC}"
     fi
     if [[ "${WORKLOAD_NAME}" != "NA" ]];
     then
@@ -193,6 +199,10 @@ while [[ $# -gt 0 ]]; do
         ;;
         --amdgpu-driver-spec)
             DRIVER_SPEC="$2"
+            shift
+        ;;
+        --ionic-driver-spec)
+            IONIC_DRIVER_SPEC="$2"
             shift
         ;;
         --workload-selection)

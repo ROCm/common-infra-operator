@@ -36,6 +36,7 @@ from kubernetes import client, config, stream, watch
 from kubernetes.client.rest import ApiException
 from urllib3.exceptions import ProtocolError, IncompleteRead
 import lib.common as common
+from lib.framework import TestRunnerFramework
 
 Logger = logging.getLogger("lib.k8util")
 LogPrettyPrinter = pprint.PrettyPrinter(indent = 2)
@@ -96,14 +97,20 @@ def k8_lib_init(k8_kube_config : str) -> None:
         node_name = node['metadata']['labels']['kubernetes.io/hostname']
         k8_untaint_node(node_name, effects=["NoSchedule", "NoExecute"])
 
-def k8_init_cluster(k8_cluster : common.k8_cluster, namespaces):
+def k8_init_cluster(k8_cluster : common.k8_cluster, namespaces) -> bool:
+    """Create namespaces and pull secrets on the cluster.
+
+    Returns True on success, False if any secret creation fails.
+    The caller is responsible for deciding how to handle failure
+    (e.g. pytest.fail() in fixtures, return None in collection-time helpers).
+    """
     if k8_cluster.k8_secrets:
         if "default" not in namespaces:
             namespaces = list(namespaces) + ["default"]
         for namespace in namespaces:
             ret_code, ret_stdout, ret_stderr = k8_create_namespace(namespace)
             if ret_code != 0:
-                Logger.debug(f"Failed to create namespace {namespace}, error: {ret_stderr}")
+                Logger.warn(f"Failed to create namespace {namespace}, error: {ret_stderr}")
 
             for entry in k8_cluster.k8_secrets["secrets"]:
                 if entry.get("type") not in _K8_SECRET_TYPES:
@@ -119,7 +126,10 @@ def k8_init_cluster(k8_cluster : common.k8_cluster, namespaces):
                                                                     namespace = namespace)
                 if ret_code != 0:
                     Logger.error(f"secret create failed, code: {ret_code}, stdout: {ret_stdout}, stderr: {ret_stderr}")
-                    pytest.fail(f"failed to create secret type {entry.get('name')} - Abort")
+                    if k8_get_namespace_phase(namespace) == "Terminating":
+                        Logger.error(f"namespace {namespace} is stuck Terminating (likely a "
+                                     f"finalizer deadlock) - cannot create secret {entry.get('name')}")
+                    return False
 
             docker_secrets = [e.get("name") for e in k8_cluster.k8_secrets["secrets"]
                               if e.get("type") == "docker-registry"]
@@ -136,7 +146,71 @@ def k8_init_cluster(k8_cluster : common.k8_cluster, namespaces):
                         Logger.info(f"Patched default SA in {namespace} with imagePullSecrets: {docker_secrets}")
                 except Exception as e:
                     Logger.warn(f"Failed to patch default SA in {namespace}: {e}")
-    return
+    return True
+
+
+_DOCKER_IO_AUTH_KEYS = {"docker.io", "index.docker.io", "https://index.docker.io/v1/"}
+
+def k8_ensure_global_pull_secret(k8_cluster: common.k8_cluster) -> (int, str, str):
+    """Ensure docker.io credentials are present in the OpenShift global pull secret.
+
+    Builds docker.io auth directly from k8_cluster.k8_secrets (already in memory)
+    and merges into openshift-config/pull-secret if docker.io is not already present.
+
+    Idempotent: no MCO rollout on clusters that already have the credentials. On a
+    new cluster the merge fires once; subsequent runs skip it (~1s check).
+
+    Returns (0, msg, "") on success or already-present; (1, "", err) on failure.
+    """
+    docker_entries = [e for e in k8_cluster.k8_secrets.get("secrets", [])
+                      if e.get("type") == "docker-registry"
+                      and e.get("server", "https://index.docker.io/v1/") in _DOCKER_IO_AUTH_KEYS]
+    if not docker_entries:
+        Logger.info("k8_ensure_global_pull_secret: no docker-registry secrets configured, skipping")
+        return 0, "no docker-registry secrets", ""
+
+    v1 = client.CoreV1Api()
+
+    # Read the current global pull secret
+    try:
+        global_ps = v1.read_namespaced_secret("pull-secret", "openshift-config")
+        raw = base64.b64decode(global_ps.data[".dockerconfigjson"]).decode()
+        existing = json.loads(raw)
+    except Exception as e:
+        return 1, "", f"failed to read openshift-config/pull-secret: {e}"
+
+    # Check if docker.io is already present with non-empty auth
+    if any(k in existing.get("auths", {}) and existing["auths"][k].get("auth")
+           for k in _DOCKER_IO_AUTH_KEYS):
+        Logger.info("k8_ensure_global_pull_secret: docker.io credentials already present, skipping")
+        return 0, "docker.io credentials already present in global pull secret", ""
+
+    # Build auth entries directly from k8_cluster.k8_secrets — no namespace round-trip needed
+    new_auths = {}
+    for entry in docker_entries:
+        server = entry.get("server", "https://index.docker.io/v1/")
+        username = entry.get("username", "")
+        password = entry.get("password", "")
+        if username and password:
+            token = base64.b64encode(f"{username}:{password}".encode()).decode()
+            new_auths[server] = {"username": username, "password": password, "auth": token}
+
+    if not new_auths:
+        return 1, "", "docker-registry secrets have no username/password"
+
+    # Merge and update
+    existing.setdefault("auths", {}).update(new_auths)
+    merged = json.dumps(existing)
+    global_ps.data[".dockerconfigjson"] = base64.b64encode(merged.encode()).decode()
+    try:
+        v1.patch_namespaced_secret("pull-secret", "openshift-config", global_ps)
+    except Exception as e:
+        return 1, "", f"failed to patch openshift-config/pull-secret: {e}"
+
+    Logger.info(f"k8_ensure_global_pull_secret: merged docker.io credentials into global pull secret "
+                f"(servers: {list(new_auths.keys())}). MCO will roll out updated node config.")
+    return 0, "merged docker.io credentials into global pull secret", ""
+
 
 @log_arguments
 def k8_get_version():
@@ -398,7 +472,12 @@ def k8_delete_custom_resource(group : str, version : str, plural : str, namespac
     # check if it exists:
     entry = None
     try:
-        cr_info = custom_objects_api.list_cluster_custom_object(group = group, version = version, plural = plural)
+        if namespace:
+            cr_info = custom_objects_api.list_namespaced_custom_object(
+                group=group, version=version, plural=plural, namespace=namespace)
+        else:
+            cr_info = custom_objects_api.list_cluster_custom_object(
+                group=group, version=version, plural=plural)
         for item in cr_info["items"]:
             if name == item["metadata"]["name"]:
                 entry = item
@@ -477,11 +556,41 @@ def k8_force_delete_all_deviceconfigs(namespace: str):
                 custom_objects_api.patch_namespaced_custom_object(
                     group="amd.com", version="v1alpha1", plural="deviceconfigs",
                     namespace=namespace, name=name,
-                    body={"metadata": {"finalizers": []}},
-                    _content_type="application/merge-patch+json")
+                    body={"metadata": {"finalizers": []}})
             except ApiException as e:
                 Logger.error(f"Failed to strip finalizers from DeviceConfig {name}: {e}")
         k8_delete_custom_resource("amd.com", "v1alpha1", "deviceconfigs", namespace, name)
+
+def k8_force_delete_all_node_feature_discoveries(namespace: str):
+    """Strip finalizers and delete all NodeFeatureDiscovery CRs in the namespace.
+
+    Prevents the namespace from getting stuck in Terminating when the network-operator
+    is uninstalled before its NFD controller can process foreground-deletion finalizers.
+    Mirrors k8_force_delete_all_deviceconfigs() for the network-operator teardown path.
+    Safe to call even if no NodeFeatureDiscovery CRs exist (no-op).
+    """
+    custom_objects_api = client.CustomObjectsApi()
+    try:
+        cr_info = custom_objects_api.list_namespaced_custom_object(
+            group="nfd.openshift.io", version="v1", plural="nodefeaturediscoveries",
+            namespace=namespace)
+    except ApiException:
+        return
+
+    for item in cr_info.get("items", []):
+        name = item["metadata"]["name"]
+        finalizers = item["metadata"].get("finalizers", [])
+        if finalizers:
+            Logger.warning(f"Stripping finalizers from stuck NodeFeatureDiscovery {name}: {finalizers}")
+            try:
+                custom_objects_api.patch_namespaced_custom_object(
+                    group="nfd.openshift.io", version="v1", plural="nodefeaturediscoveries",
+                    namespace=namespace, name=name,
+                    body={"metadata": {"finalizers": []}})
+            except ApiException as e:
+                Logger.error(f"Failed to strip finalizers from NodeFeatureDiscovery {name}: {e}")
+        k8_delete_custom_resource("nfd.openshift.io", "v1", "nodefeaturediscoveries", namespace, name)
+
 
 
 _STALE_NODE_LABEL_PREFIXES = [
@@ -777,6 +886,44 @@ def k8_create_role_binding_user(crb_name: str, cluster_role_name: str, user_name
         subject_name=user_name,
         namespace=None,
     )
+
+@log_arguments
+def k8_create_namespaced_role_binding(rb_name: str, namespace: str, cluster_role_name: str,
+                                      sa_namespace: str, sa_name: str) -> (int, str, str):
+    """Create a namespace-scoped RoleBinding for a cross-namespace ServiceAccount.
+
+    Unlike k8_create_role_binding (which creates a ClusterRoleBinding), this creates
+    a RoleBinding scoped to `namespace`, granting `sa_namespace/sa_name` the specified
+    ClusterRole within that namespace only.
+
+    Used to grant KMM service accounts (openshift-kmm namespace) image-pull rights on
+    operator namespaces (openshift-amd-gpu, openshift-amd-network). KMM pull and build
+    pods run as kmm-operator-module-loader / kmm-operator-controller from openshift-kmm,
+    but need to push/pull from the internal registry in the operator namespace.
+    """
+    rb = client.V1RoleBinding(
+        api_version="rbac.authorization.k8s.io/v1",
+        kind="RoleBinding",
+        metadata=client.V1ObjectMeta(name=rb_name, namespace=namespace),
+        subjects=[client.RbacV1Subject(kind="ServiceAccount", name=sa_name, namespace=sa_namespace)],
+        role_ref=client.V1RoleRef(
+            kind="ClusterRole",
+            name=cluster_role_name,
+            api_group="rbac.authorization.k8s.io",
+        ),
+    )
+    api = client.RbacAuthorizationV1Api()
+    try:
+        api.create_namespaced_role_binding(namespace, rb)
+        Logger.info(f"Created RoleBinding {rb_name} in {namespace} for {sa_namespace}/{sa_name}")
+        return 0, "", ""
+    except ApiException as e:
+        if e.status == 409:
+            Logger.debug(f"RoleBinding {rb_name} in {namespace} already exists (409)")
+            return 0, "", ""
+        Logger.error(f"Failed to create RoleBinding {rb_name} in {namespace}: {e}")
+        return -1, "", str(e)
+
 @log_arguments
 def k8_delete_pod(pod_name : str, namespace : str, force : bool = False):
     """
@@ -854,6 +1001,24 @@ def k8_delete_namespace(namespace : str):
         return -1, "", str(e)
 
 @log_arguments
+def k8_get_namespace_phase(namespace : str):
+    """
+    API to get a namespace's lifecycle phase.
+
+    Returns "Active", "Terminating", or None if the namespace does not exist or
+    cannot be read. Used to distinguish a cluster-state failure (namespace stuck
+    Terminating, so it cannot accept new content) from a genuine error.
+    """
+    api = client.CoreV1Api()
+    try:
+        ns = api.read_namespace(namespace)
+        return getattr(getattr(ns, "status", None), "phase", None)
+    except Exception as e:
+        if getattr(e, "status", None) != 404:
+            Logger.debug(f"Failed to read namespace {namespace}, error : {e}")
+        return None
+
+@log_arguments
 def k8_create_namespace(namespace : str):
     """
     API to create a namespace
@@ -890,7 +1055,7 @@ def k8_create_pre_test_runner_job(namespace: str, images: dict, sa_name: str, de
         )
     ]
     testrunner_image_key = 'testRunner'
-    if framework == "AGFHC":
+    if TestRunnerFramework.from_string(framework) == TestRunnerFramework.AGFHC:
         testrunner_image_key += 'Agfhc'
     repository = images.get(testrunner_image_key + '.image.repository')
     version = images.get(testrunner_image_key + '.image.version')
@@ -1160,7 +1325,7 @@ def k8_create_test_runner_job(namespace : str, images : dict, worker : str, sa_n
     gpu_type = k8_get_node_gpu_allocatable(worker)
     init_cap, alloc = k8_get_node_gpu_capacity(worker)
     testrunner_image_key = 'testRunner'
-    if framework == "AGFHC":
+    if TestRunnerFramework.from_string(framework) == TestRunnerFramework.AGFHC:
         testrunner_image_key += 'Agfhc'
     repository = images.get(testrunner_image_key + '.image.repository')
     version = images.get(testrunner_image_key + '.image.version')
@@ -2232,163 +2397,83 @@ def k8_watch_daemon_set_rollout(namespace, timeout = 300):
 
     return ds_status
     
-@log_arguments
-def k8_metrics_error(counts, error_list, namespace : str):
-    """
-    API to artificially set health threshold
-    kubectl exec -n kube-amd-gpu metrics-exporter -c metrics-exporter-container -- sh -c 'cat > /tmp/ecc.json <<EOF
-    {
-        "ID": "0",
-        "Fields": [
-            "GPU_ECC_UNCORRECT_SEM",
-            "GPU_ECC_UNCORRECT_FUSE"
-        ],
-        "Counts" : [
-            1, 2
-        ]
-    }
-    EOF'
-    """
-    pod_name = k8_get_pod_name("metrics-exporter", namespace)
-    api = client.CoreV1Api()
-    ecc = {
-        "ID": "0",
-        "Fields": error_list,
-        "Counts": counts,
-    }
-    ecc_json = json.dumps(ecc)
-    cmds = ["metricsclient",
-            "rm -f /tmp/ecc.json",
-            f"echo '{ecc_json}' > /tmp/ecc.json",
-            "cat /tmp/ecc.json",
-            "metricsclient --ecc-file-path /tmp/ecc.json"]
-    last_resp = ""
-    last_err = ""
-    max_retries = 3
-    for attempt in range(1, max_retries + 1):
-        try:
-            for cmd in cmds:
-                resp = stream.stream(
-                    api.connect_get_namespaced_pod_exec,
-                    name=pod_name,
-                    namespace=namespace,
-                    container="metrics-exporter-container",
-                    command=["sh", "-c", cmd],
-                    stdin=False,
-                    stdout=True,
-                    stderr=True,
-                    tty=False
-                )
-                last_resp = resp if resp else ""
-                Logger.info(f"executed on metrics-exporter:\n{cmd}\n\n")
-                Logger.info(f"response from metrics-exporter:\n{resp}")
-            return 0, last_resp, ""
-        except (ApiException, Exception) as e:
-            last_err = str(e)
-            Logger.error(f"Attempt {attempt}/{max_retries}: exec failed on {pod_name}: {e}")
-            if attempt < max_retries:
-                time.sleep(10)
-    Logger.error(f"k8_metrics_error: all {max_retries} attempts failed on {pod_name}")
-    return 1, last_resp, last_err
+# ---------------------------------------------------------------------------
+# Backward-compat shims — functions moved to lib/test_runner_util.py
+# Existing callers (test_driver_deviceplugin, test_exporter_debug, etc.) work
+# unchanged; new code should import from lib.test_runner_util directly.
+# Lazy imports avoid a circular-import error: test_runner_util imports k8_util
+# at module level, so an eager top-level import here would reference a
+# partially-initialised module.
+# ---------------------------------------------------------------------------
+def k8_metrics_error(counts, error_list, namespace):
+    from lib.test_runner_util import k8_metrics_error as _impl
+    return _impl(counts, error_list, namespace)
 
+def parse_metricsclient_output(output):
+    from lib.test_runner_util import parse_metricsclient_output as _impl
+    return _impl(output)
 
-def parse_metricsclient_output(output: str) -> list:
-    """Parse metricsclient table output into per-GPU health records.
-
-    Input format:
-        ID         UUID                                     Health     Associated Workload
-        ------------------------------------------------
-        0          e8ff75a0-0000-1000-80f8-7b2dc5cdf1d0     healthy    [...]
-        1          66ff75a0-0000-1000-80e5-7c6b0e7e0fe3     unhealthy  []
-        ------------------------------------------------
-
-    Returns: [{"id": "0", "uuid": "...", "health": "healthy"}, ...]
-    """
-    results = []
-    if not output:
-        return results
-    for line in output.strip().splitlines():
-        line = line.strip()
-        if not line or line.startswith("ID") or line.startswith("-"):
-            continue
-        parts = line.split()
-        if len(parts) >= 3:
-            results.append({
-                "id": parts[0],
-                "uuid": parts[1],
-                "health": parts[2],
-            })
-    return results
-
-
-def wait_for_gpu_health(namespace: str, gpu_id: str, expected_health: str,
-                        max_attempts: int = 10, interval: int = 60) -> bool:
-    """Poll metricsclient until a specific GPU reaches the expected health state.
-
-    Args:
-        namespace: Kubernetes namespace where metrics-exporter runs.
-        gpu_id: GPU ID string to check (e.g. "0").
-        expected_health: Expected health value (e.g. "healthy" or "unhealthy").
-        max_attempts: Maximum number of polling attempts.
-        interval: Seconds to sleep between attempts.
-
-    Returns:
-        True if the GPU reached the expected health state, False if timed out.
-    """
-    for attempt in range(1, max_attempts + 1):
-        pod_name = k8_get_pod_name("metrics-exporter", namespace)
-        if pod_name is None:
-            Logger.warning(f"wait_for_gpu_health: metrics-exporter pod not found (attempt {attempt}/{max_attempts})")
-            time.sleep(interval)
-            continue
-        ret_code, resp_stdout, resp_stderr = exec_command_in_pod(namespace, ["metricsclient"], pod_name)
-        if ret_code != 0 or not resp_stdout:
-            Logger.warning(f"wait_for_gpu_health: metricsclient failed (attempt {attempt}/{max_attempts}, rc={ret_code}): {resp_stderr}")
-            time.sleep(interval)
-            continue
-        gpu_records = parse_metricsclient_output(resp_stdout)
-        Logger.info(f"wait_for_gpu_health: attempt {attempt}/{max_attempts}, GPU records: {gpu_records}")
-        for gpu in gpu_records:
-            if gpu["id"] == gpu_id:
-                if gpu["health"] == expected_health:
-                    Logger.info(f"wait_for_gpu_health: GPU {gpu_id} reached '{expected_health}' on attempt {attempt}")
-                    return True
-                else:
-                    Logger.info(f"wait_for_gpu_health: GPU {gpu_id} is '{gpu['health']}', waiting for '{expected_health}'")
-                break
-        else:
-            Logger.warning(f"wait_for_gpu_health: GPU {gpu_id} not found in metricsclient output")
-        time.sleep(interval)
-    Logger.error(f"wait_for_gpu_health: GPU {gpu_id} did not reach '{expected_health}' after {max_attempts} attempts")
-    return False
+def wait_for_gpu_health(namespace, gpu_id, expected_health, max_attempts=10, interval=60):
+    from lib.test_runner_util import wait_for_gpu_health as _impl
+    return _impl(namespace, gpu_id, expected_health, max_attempts, interval)
 
 
 @log_arguments
 def k8_get_node_health(node_name : str, namespace : str):
     api = client.CoreV1Api()
     node: client.V1Node = api.read_node(name=node_name)
-    if node.metadata and node.metadata.annotations:
-        gpu_state_annotation_key = "metricsexporter.amd.com/gpu.0.state" # Correct annotation key
-        if gpu_state_annotation_key in node.metadata.annotations:
-            state = node.metadata.annotations[gpu_state_annotation_key]
+    if node.metadata and node.metadata.labels:
+        # The metrics-exporter writes health state as a node LABEL (not annotation),
+        # using all-dots key: metricsexporter.amd.com.gpu.0.state
+        gpu_state_label_key = "metricsexporter.amd.com.gpu.0.state"
+        if gpu_state_label_key in node.metadata.labels:
+            state = node.metadata.labels[gpu_state_label_key]
             Logger.info(f"Found GPU state for node '{node_name}': {state}")
             return state
         else:
             return "unhealthy"
-            # You might want to inspect node.status.conditions here too for 'Unhealthy'
-            # or related conditions that kubectl describe shows.
     else:
         return "unhealthy"
 
-    if node.status and node.status.conditions:
-        Logger.debug("Node conditions:")
-        for condition in node.status.conditions:
-            # Node condition types typically include "Ready", "MemoryPressure", "DiskPressure", "PIDPressure", "NetworkUnavailable"
-            Logger.debug(f"  Type: {condition.type}, Status: {condition.status}, Reason: {condition.reason}, Message: {condition.message}")
-            if condition.type == "Ready" and condition.status == "False":
-                Logger.debug(f"Node '{node_name}' is not Ready. Reason: {condition.reason}, Message: {condition.message}")
 
-    return None
+# Matches metricsexporter.amd.com.gpu.<N>.state (node label, all-dots key)
+_GPU_STATE_LABEL_RE = re.compile(r"^metricsexporter\.amd\.com\.gpu\.(\d+)\.state$")
+
+@log_arguments
+def k8_get_node_gpu_state_annotation(node_name : str, gpu_id : str = None):
+    """
+    Read the per-GPU health state published by the metrics-exporter on a node.
+
+    Despite the name, the exporter writes health state as a node LABEL (not annotation),
+    with key metricsexporter.amd.com.gpu.<N>.state (dots, not slash). The label is
+    present only when the GPU is unhealthy; absence means healthy or HealthService not
+    active. An absent label is reported as None, never as "unhealthy" — callers decide
+    what absence means for their test.
+
+    Args:
+        node_name: Kubernetes node name.
+        gpu_id: GPU index (e.g. "0"). If None, return the state of every GPU that
+            has a health label on the node.
+
+    Returns:
+        gpu_id given: the state string (e.g. "unhealthy"), or None if the label
+            is absent.
+        gpu_id None: dict {gpu_id (str): state} for every GPU label found;
+            empty dict if the node has none.
+    """
+    api = client.CoreV1Api()
+    node: client.V1Node = api.read_node(name=node_name)
+    labels = (node.metadata.labels if node.metadata else None) or {}
+
+    states = {}
+    for key, value in labels.items():
+        m = _GPU_STATE_LABEL_RE.match(key)
+        if m:
+            states[m.group(1)] = value
+
+    if gpu_id is not None:
+        return states.get(str(gpu_id))
+    return states
 
 @log_arguments
 def k8_delete_cluster_role_binding(cluster_role_name):
@@ -2722,10 +2807,17 @@ def k8_run_curl_cmd(k8_cluster : common.k8_cluster, args : List, retry = 10) -> 
         metadata=client.V1ObjectMeta(name=pod_name),
         spec=client.V1PodSpec(
             restart_policy="Never",
+            image_pull_secrets=[
+                client.V1LocalObjectReference(name=s)
+                for s in (
+                    e.get("name") for e in k8_cluster.k8_secrets.get("secrets", [])
+                    if e.get("type") == "docker-registry"
+                )
+            ],
             containers=[
                 client.V1Container(
                     name="curl-container",
-                    image=f"{k8_cluster.k8_registry}/curlimages/curl",
+                    image="docker.io/curlimages/curl",
                     command=["curl"],
                     args=args
                 )
@@ -2817,10 +2909,17 @@ def run_command_on_node(k8_cluster : common.k8_cluster, node_name : str, cmd : L
             "hostPID": True,         # Allows access to host process IDs
             "hostNetwork": True,     # Allows access to host network namespace
             "hostIPC": True,         # Allows access to host IPC namespace
+            "imagePullSecrets": [
+                {"name": s}
+                for s in (
+                    e.get("name") for e in k8_cluster.k8_secrets.get("secrets", [])
+                    if e.get("type") == "docker-registry"
+                )
+            ],
             "containers": [
                 {
                     "name": "debugger",
-                    "image": f"{k8_cluster.k8_registry}/ubuntu",
+                    "image": "docker.io/ubuntu",
                     "command": full_cmd,
                     "securityContext": {
                         "privileged": True # Essential for full host access
@@ -3373,23 +3472,64 @@ def k8_wait_for_daemonset_ready(name: str, namespace: str, timeout: int = 300, i
     return False
 
 @log_arguments
-def k8_all_pods_running(namespace: str) -> (bool, List):
-    """Check if all pods in a namespace are Running. Returns (all_running, not_running_names)."""
+def k8_wait_for_daemonset_rollout(name: str, namespace: str, timeout: int = 300, interval: float = 3.0) -> bool:
+    """Poll until a DaemonSet rolling update is fully complete.
+
+    Unlike k8_wait_for_daemonset_ready (which only checks number_ready >= desired),
+    this also requires updated_number_scheduled == desired_number_scheduled, ensuring
+    all pods have been replaced with the new pod template before returning.
+    Use this after a helm upgrade with RollingUpdate strategy.
+    """
+    start = time.time()
+    while time.time() - start < timeout:
+        ret_code, ds = k8_get_daemonset(name, namespace)
+        if ret_code == 0 and ds and ds.get('status'):
+            status = ds['status']
+            desired = status.get('desired_number_scheduled', 0) or 0
+            ready = status.get('number_ready', 0) or 0
+            updated = status.get('updated_number_scheduled', 0) or 0
+            Logger.info(f"DaemonSet {name} rollout: desired={desired} updated={updated} ready={ready}")
+            if desired > 0 and updated >= desired and ready >= desired:
+                return True
+        time.sleep(interval)
+    Logger.error(f"DaemonSet {name} rollout not complete after {timeout}s")
+    return False
+
+
+@log_arguments
+def k8_all_pods_running(namespace: str, ignore_completed: bool = False) -> (bool, List):
+    """Check if all pods in a namespace are Running. Returns (all_running, not_running_names).
+
+    Args:
+        ignore_completed: When True, pods in Succeeded phase are excluded from the
+            not-running list. Use this for namespaces that contain short-lived OLM
+            bundle pods or batch jobs that legitimately complete (e.g. openshift-amd-network).
+            Defaults to False so that Succeeded pods are treated as failures in operator
+            namespaces where all pods are expected to be long-running.
+    """
     ret_code, pods = k8_get_pods(namespace)
     if ret_code != 0:
         return False, []
     not_running = [
         p['metadata']['name'] for p in pods
-        if p.get('status', {}).get('phase') != 'Running'
+        if p.get('status', {}).get('phase') not in (
+            (['Running', 'Succeeded'] if ignore_completed else ['Running'])
+        )
     ]
     return len(not_running) == 0, not_running
 
 @log_arguments
-def k8_wait_for_pods_ready(namespace: str, timeout: int = 300, interval: float = 3.0) -> bool:
-    """Poll until all pods in a namespace are Running."""
+def k8_wait_for_pods_ready(namespace: str, timeout: int = 300, interval: float = 3.0,
+                            ignore_completed: bool = False) -> bool:
+    """Poll until all pods in a namespace are Running.
+
+    Args:
+        ignore_completed: Passed through to k8_all_pods_running. Set True for namespaces
+            where Succeeded pods are expected (e.g. OLM bundle pods on OpenShift).
+    """
     start = time.time()
     while time.time() - start < timeout:
-        all_ok, not_running = k8_all_pods_running(namespace)
+        all_ok, not_running = k8_all_pods_running(namespace, ignore_completed=ignore_completed)
         if all_ok:
             return True
         Logger.info(f"Pods not ready: {not_running}")
@@ -3459,6 +3599,87 @@ def k8_ensure_image_pull_secret(namespace: str, secret_name: str, source_namespa
     except ApiException as e:
         Logger.error(f"Failed to copy secret {secret_name}: {e}")
         return -1, "", str(e)
+
+@log_arguments
+def k8_inject_internal_registry_creds(namespace: str, target_secret_name: str) -> (int, str, str):
+    """Merge OpenShift internal registry credentials into a dockerconfigjson secret.
+
+    PR#76 switched the KMM driver build target from the runner registry (no auth) to the
+    OpenShift internal registry (OAuth-protected). The GPU operator GA always propagates
+    the controller SA's imagePullSecrets as the KMM Build's output.pushSecret. That secret
+    (docker-amdpsdo-auth) has Docker Hub credentials but nothing for
+    image-registry.openshift-image-registry.svc:5000, so the push fails with 401.
+
+    Fix: read the builder SA's auto-generated builder-dockercfg-* secret (created by
+    OpenShift when the namespace is provisioned) and merge its internal-registry entry
+    into target_secret_name so the same secret satisfies both the external pull and the
+    internal push.
+    """
+    try:
+        api = client.CoreV1Api()
+
+        secrets = api.list_namespaced_secret(namespace)
+        builder_dockercfg = None
+        for s in secrets.items:
+            if s.metadata.name.startswith("builder-dockercfg-"):
+                builder_dockercfg = s
+                break
+
+        if builder_dockercfg is None:
+            Logger.warn(f"k8_inject_internal_registry_creds: no builder-dockercfg-* in {namespace}")
+            return 1, "", f"No builder-dockercfg-* secret in {namespace}"
+
+        dcfg_b64 = builder_dockercfg.data.get(".dockercfg") if builder_dockercfg.data else None
+        if not dcfg_b64:
+            Logger.warn(f"k8_inject_internal_registry_creds: .dockercfg missing in {builder_dockercfg.metadata.name}")
+            return 1, "", ".dockercfg key missing"
+
+        dockercfg = json.loads(base64.b64decode(dcfg_b64).decode())
+        internal_entries = {k: v for k, v in dockercfg.items()
+                            if "image-registry" in k or "openshift-image-registry" in k}
+
+        if not internal_entries:
+            Logger.warn(f"k8_inject_internal_registry_creds: no internal-registry entries in builder dockercfg for {namespace}")
+            return 1, "", "No internal-registry entries in builder dockercfg"
+
+        try:
+            target_secret = api.read_namespaced_secret(target_secret_name, namespace)
+        except ApiException as e:
+            if e.status == 404:
+                Logger.warn(f"k8_inject_internal_registry_creds: {target_secret_name} not found in {namespace}")
+                return 1, "", f"Secret {target_secret_name} not found in {namespace}"
+            raise
+
+        dcj_b64 = target_secret.data.get(".dockerconfigjson") if target_secret.data else None
+        existing = json.loads(base64.b64decode(dcj_b64).decode()) if dcj_b64 else {"auths": {}}
+        auths = existing.setdefault("auths", {})
+
+        added = []
+        for registry, creds in internal_entries.items():
+            if registry in auths:
+                continue
+            entry = dict(creds)
+            if "auth" not in entry and "username" in entry and "password" in entry:
+                entry["auth"] = base64.b64encode(
+                    f"{entry['username']}:{entry['password']}".encode()
+                ).decode()
+            auths[registry] = entry
+            added.append(registry)
+
+        if not added:
+            Logger.info(f"k8_inject_internal_registry_creds: internal-registry entries already present in {target_secret_name}/{namespace}")
+            return 0, "", ""
+
+        new_dcj = base64.b64encode(json.dumps(existing).encode()).decode()
+        api.patch_namespaced_secret(target_secret_name, namespace,
+                                    {"data": {".dockerconfigjson": new_dcj}})
+        Logger.info(f"k8_inject_internal_registry_creds: added {added} to {target_secret_name} in {namespace}")
+        return 0, "", ""
+
+    except ApiException as e:
+        Logger.error(f"k8_inject_internal_registry_creds failed for {namespace}/{target_secret_name}: {e}")
+        return -1, "", str(e)
+
 
 @log_arguments
 def k8_get_service_cluster_ip(namespace: str, name_filter: str = None) -> (int, str):

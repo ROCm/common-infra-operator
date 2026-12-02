@@ -24,12 +24,20 @@ import subprocess
 import pprint
 import base64
 import time
+from functools import wraps
 import lib.common as common
 import lib.k8_util as k8_util
-from lib.k8_util import log_arguments
 
 Logger = logging.getLogger("lib.olmutil")
 LogPrettyPrinter = pprint.PrettyPrinter(indent = 2)
+
+def log_arguments(func):
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        Logger.debug(f"Function::'{func.__name__}' with args: {args} kwargs: {kwargs}")
+        return func(*args, **kwargs)
+    return wrapper
 
 @log_arguments
 def olm_install(k8_cluster : common.k8_cluster, repo_url : str, namespace: str, **kwargs) -> (int, str, str):
@@ -595,7 +603,7 @@ def olm_manage_amdgpu_driver_blacklist(enable : bool, is_mini_kube_cluster : boo
 
 
 @log_arguments
-def patch_secrets(k8_cluster : common.k8_cluster, namespace : str) -> (int, str, str):
+def patch_secrets(k8_cluster : common.k8_cluster, namespace : str, serviceaccount_name : str = "amd-gpu-operator-controller-manager") -> (int, str, str):
     """
     API to patch openshift serviceaccount with image pull secrets
     """
@@ -605,9 +613,9 @@ def patch_secrets(k8_cluster : common.k8_cluster, namespace : str) -> (int, str,
     for entry in k8_cluster.k8_secrets["secrets"]:
         patch["imagePullSecrets"].append({"name": entry.get("name")})
 
-    Logger.debug(f"Applying following patch to Openshift default-namespace service-account, {patch}")
-    ret_code, ret_stdout, ret_stderr = k8_util.k8_patch_serviceaccount(namespace, "amd-gpu-operator-controller-manager", patch)
+    Logger.debug(f"Applying following patch to Openshift service-account '{serviceaccount_name}' in namespace '{namespace}', {patch}")
+    ret_code, ret_stdout, ret_stderr = k8_util.k8_patch_serviceaccount(namespace, serviceaccount_name, patch)
     if ret_code != 0:
-        Logger.error(f"failed to patch openshift serviceaccount with image pull-secret, stderr: {ret_stderr}")
+        Logger.error(f"failed to patch openshift serviceaccount '{serviceaccount_name}' with image pull-secret, stderr: {ret_stderr}")
         return ret_code, ret_stdout, ret_stderr
     return 0, "", ""

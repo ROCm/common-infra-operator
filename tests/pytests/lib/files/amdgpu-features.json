@@ -25,7 +25,8 @@
             "pebb_single",
             "tst_single"
           ]
-        }
+        },
+        "high_resolution": true
       }
     },
     {
@@ -66,7 +67,8 @@
               "Ubuntu 22.04"
             ]
           }
-        }
+        },
+        "high_resolution": true
       },
       "gfxversion": "gfx90a"
     },
@@ -85,7 +87,8 @@
         "test_runner": {
           "rvs": false,
           "agfhc": false
-        }
+        },
+        "high_resolution": false
       },
       "gfxversion": "gfx90a"
     },
@@ -113,7 +116,8 @@
             "pebb_single",
             "tst_single"
           ]
-        }
+        },
+        "high_resolution": true
       },
       "gfxversion": "gfx90a"
     },
@@ -130,14 +134,13 @@
         "xgmi": true,
         "ecc": true,
         "partition_profiles": [
-          "SPX",
-          "DPX",
-          "QPX",
-          "CPX"
-        ],
-        "nps_modes": [
-          "NPS1",
-          "NPS4"
+          "SPX_NPS1",
+          "DPX_NPS1",
+          "DPX_NPS2",
+          "QPX_NPS1",
+          "QPX_NPS4",
+          "CPX_NPS1",
+          "CPX_NPS4"
         ],
         "test_runner": {
           "rvs": true,
@@ -179,7 +182,12 @@
               "Ubuntu 24.04"
             ]
           }
-        }
+        },
+        "negative_partition_profiles": [
+          "DPX_NPS4",
+          "QPX_NPS2"
+        ],
+        "high_resolution": true
       },
       "gfxversion": "gfx94x"
     },
@@ -198,7 +206,8 @@
         "test_runner": {
           "rvs": false,
           "agfhc": false
-        }
+        },
+        "high_resolution": false
       },
       "gfxversion": "gfx94x"
     },
@@ -215,11 +224,8 @@
         "xgmi": true,
         "ecc": true,
         "partition_profiles": [
-          "SPX",
-          "CPX"
-        ],
-        "nps_modes": [
-          "NPS1"
+          "SPX_NPS1",
+          "CPX_NPS1"
         ],
         "test_runner": {
           "rvs": true,
@@ -237,7 +243,12 @@
             "all_lvl1",
             "all_lvl2"
           ]
-        }
+        },
+        "negative_partition_profiles": [
+          "DPX_NPS1",
+          "QPX_NPS1"
+        ],
+        "high_resolution": true
       },
       "gfxversion": "gfx94x"
     },
@@ -255,13 +266,13 @@
         "xgmi": true,
         "ecc": true,
         "partition_profiles": [
-          "SPX",
-          "DPX",
-          "CPX"
-        ],
-        "nps_modes": [
-          "NPS1",
-          "NPS4"
+          "SPX_NPS1",
+          "DPX_NPS1",
+          "DPX_NPS2",
+          "QPX_NPS1",
+          "QPX_NPS4",
+          "CPX_NPS1",
+          "CPX_NPS4"
         ],
         "test_runner": {
           "rvs": true,
@@ -282,7 +293,12 @@
             "all_lvl1",
             "all_lvl2"
           ]
-        }
+        },
+        "negative_partition_profiles": [
+          "DPX_NPS4",
+          "QPX_NPS2"
+        ],
+        "high_resolution": true
       },
       "gfxversion": "gfx94x"
     },
@@ -303,7 +319,8 @@
         "test_runner": {
           "rvs": false,
           "agfhc": false
-        }
+        },
+        "high_resolution": false
       },
       "gfxversion": "gfx94x"
     },
@@ -320,15 +337,13 @@
         "xgmi": true,
         "ecc": true,
         "partition_profiles": [
-          "SPX",
-          "DPX",
-          "QPX",
-          "CPX"
-        ],
-        "nps_modes": [
-          "NPS1",
-          "NPS2",
-          "NPS4"
+          "SPX_NPS1",
+          "DPX_NPS1",
+          "DPX_NPS2",
+          "QPX_NPS1",
+          "QPX_NPS2",
+          "CPX_NPS1",
+          "CPX_NPS2"
         ],
         "test_runner": {
           "rvs": true,
@@ -363,7 +378,12 @@
               "Ubuntu 24.04"
             ]
           }
-        }
+        },
+        "negative_partition_profiles": [
+          "QPX_NPS4",
+          "CPX_NPS4"
+        ],
+        "high_resolution": true
       },
       "gfxversion": "gfx950"
     },
@@ -381,15 +401,13 @@
         "xgmi": true,
         "ecc": true,
         "partition_profiles": [
-          "SPX",
-          "DPX",
-          "QPX",
-          "CPX"
-        ],
-        "nps_modes": [
-          "NPS1",
-          "NPS2",
-          "NPS4"
+          "SPX_NPS1",
+          "DPX_NPS1",
+          "DPX_NPS2",
+          "QPX_NPS1",
+          "QPX_NPS4",
+          "CPX_NPS1",
+          "CPX_NPS4"
         ],
         "test_runner": {
           "rvs": true,
@@ -423,7 +441,12 @@
               "Ubuntu 22.04"
             ]
           }
-        }
+        },
+        "negative_partition_profiles": [
+          "SPX_NPS2",
+          "CPX_NPS2"
+        ],
+        "high_resolution": true
       },
       "gfxversion": "gfx94x"
     },
@@ -442,7 +465,8 @@
         "test_runner": {
           "rvs": false,
           "agfhc": false
-        }
+        },
+        "high_resolution": false
       },
       "gfxversion": "gfx950"
     },
@@ -461,7 +485,8 @@
         "test_runner": {
           "rvs": false,
           "agfhc": false
-        }
+        },
+        "high_resolution": false
       },
       "gfxversion": "gfx94x"
     },
@@ -479,12 +504,9 @@
         "xgmi": true,
         "ecc": true,
         "partition_profiles": [
-          "SPX",
-          "DPX",
-          "CPX"
-        ],
-        "nps_modes": [
-          "NPS1"
+          "SPX_NPS1",
+          "DPX_NPS1",
+          "CPX_NPS1"
         ],
         "driver": {
           "inbox": {
@@ -511,7 +533,12 @@
             "all_lvl1",
             "all_lvl2"
           ]
-        }
+        },
+        "negative_partition_profiles": [
+          "DPX_NPS2",
+          "CPX_NPS2"
+        ],
+        "high_resolution": true
       },
       "gfxversion": "gfx950"
     },
@@ -528,15 +555,13 @@
         "xgmi": true,
         "ecc": true,
         "partition_profiles": [
-          "SPX",
-          "DPX",
-          "QPX",
-          "CPX"
-        ],
-        "nps_modes": [
-          "NPS1",
-          "NPS2",
-          "NPS4"
+          "SPX_NPS1",
+          "DPX_NPS1",
+          "DPX_NPS2",
+          "QPX_NPS1",
+          "QPX_NPS2",
+          "CPX_NPS1",
+          "CPX_NPS2"
         ],
         "test_runner": {
           "rvs": true,
@@ -570,7 +595,12 @@
               "Ubuntu 24.04"
             ]
           }
-        }
+        },
+        "negative_partition_profiles": [
+          "QPX_NPS4",
+          "CPX_NPS4"
+        ],
+        "high_resolution": true
       },
       "gfxversion": "gfx950"
     },
@@ -589,7 +619,8 @@
         "test_runner": {
           "rvs": false,
           "agfhc": false
-        }
+        },
+        "high_resolution": false
       },
       "gfxversion": "gfx950"
     },
@@ -627,7 +658,8 @@
         },
         "anr": {
           "reboot-overhead-seconds": 900
-        }
+        },
+        "high_resolution": true
       },
       "gfxversion": "gfx120x"
     },
@@ -673,7 +705,8 @@
         },
         "anr": {
           "reboot-overhead-seconds": 1200
-        }
+        },
+        "high_resolution": true
       },
       "gfxversion": "gfx110x"
     },
@@ -705,7 +738,8 @@
             "peqt_single",
             "pesm_1"
           ]
-        }
+        },
+        "high_resolution": true
       },
       "gfxversion": "gfx110x"
     }

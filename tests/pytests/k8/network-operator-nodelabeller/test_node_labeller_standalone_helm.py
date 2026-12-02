@@ -137,12 +137,20 @@ def _nl_daemonsets(namespace):
     return [ds for ds in daemonsets if "node-labeller" in ds["metadata"]["name"]]
 
 
-def _wait_nl_daemonsets_ready(namespace):
-    """Wait for every node-labeller DaemonSet. Returns the names waited on."""
+def _wait_nl_daemonsets_ready(namespace, rollout=False):
+    """Wait for every node-labeller DaemonSet. Returns the names waited on.
+
+    Pass rollout=True after a helm upgrade to also gate on updated_number_scheduled,
+    ensuring all pods have been replaced before proceeding.
+    """
     names = [ds["metadata"]["name"] for ds in _nl_daemonsets(namespace)]
     for name in names:
-        assert k8_util.k8_wait_for_daemonset_ready(name, namespace), \
-            f"DaemonSet {name} not ready"
+        if rollout:
+            assert k8_util.k8_wait_for_daemonset_rollout(name, namespace), \
+                f"DaemonSet {name} rollout not complete"
+        else:
+            assert k8_util.k8_wait_for_daemonset_ready(name, namespace), \
+                f"DaemonSet {name} not ready"
     return names
 
 
@@ -1202,7 +1210,7 @@ def test_helm_upgrade_rollingupdate_strategy(gpu_cluster, images, environment, n
         f"Expected updateStrategy.type=RollingUpdate, got '{ds_strategy}'"
 
     # 5) Wait for rolling update to complete (pods auto-replaced)
-    _wait_nl_daemonsets_ready(ns)
+    _wait_nl_daemonsets_ready(ns, rollout=True)
 
     time.sleep(10)
 

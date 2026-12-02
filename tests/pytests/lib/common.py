@@ -56,6 +56,7 @@ class cluster_node(object):
         self._host_name = None
         self._device_id = None
         self._num_gpus = 0
+        self.num_physical_gpus = 0  # unlike num_gpus, never counts partitions
         self._connect_kwargs = {}
         self._amdgpu_driver_version = None
         self._node_name = node_name
@@ -70,6 +71,10 @@ class cluster_node(object):
         self._k8_version = "NA"
         self._kernel_version = "NA"
         self._ocp_version = "NA"
+        self._nic_series = None
+        self._nic_device_id = None
+        self._num_nics = 0
+        self._num_vnics = 0
 
     @property
     def ip_address(self):
@@ -200,9 +205,47 @@ class cluster_node(object):
     def node_type(self, ntype):
         self._node_type = ntype
 
+    @property
+    def nic_series(self):
+        return self._nic_series
+
+    @nic_series.setter
+    def nic_series(self, series):
+        self._nic_series = series
+
+    @property
+    def nic_device_id(self):
+        return self._nic_device_id
+
+    @nic_device_id.setter
+    def nic_device_id(self, device_id):
+        self._nic_device_id = device_id
+
+    @property
+    def num_nics(self):
+        return self._num_nics
+
+    @num_nics.setter
+    def num_nics(self, count):
+        self._num_nics = count
+
+    @property
+    def num_vnics(self):
+        return self._num_vnics
+
+    @num_vnics.setter
+    def num_vnics(self, count):
+        self._num_vnics = count
+
     def is_gpu_node(self):
         if self._gpu_series != None:
             if self._num_gpus > 0:
+                return True
+        return False
+
+    def is_nic_node(self):
+        if self._nic_series is not None:
+            if self._num_nics > 0:
                 return True
         return False
 
@@ -441,6 +484,7 @@ class cluster(object):
     @k8_registry.setter
     def k8_registry(self, registry):
         self._k8_registry = registry
+
 
     @property
     def k8_kube_config(self):

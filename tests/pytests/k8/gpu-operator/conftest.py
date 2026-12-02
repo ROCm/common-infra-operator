@@ -16,15 +16,29 @@
  limitations under the License.
 '''
 
+import json
+import os
 import re
-import pytest
+import time
 import logging
-import lib.k8_util as k8_util
+import pytest
 import lib.dra_util as dra_util
+import lib.k8_util as k8_util
+import lib.spec_util as spec_util
+
 
 Logger = logging.getLogger("gpu-operator.conftest")
 
 DRA_MIN_K8S_MINOR = 32
+
+
+@pytest.fixture(scope="session")
+def suite_namespaces(environment):
+    """Skip the network-operator namespaces: a wedged one must not abort this suite.
+
+    openshift/gpu-operator is a symlink to this directory, so this applies to both.
+    """
+    return [environment.gpu_operator_namespace, environment.exporter_namespace]
 
 
 @pytest.fixture(scope="session")
@@ -50,8 +64,31 @@ def pytest_html_report_title(report):
     # Add a custom title to the report
     report.title = f"AMD GPU Operator/DeviceConfig Validation Test Results"
 
+@pytest.fixture(scope="session")
+def images(all_images):
+    return all_images.get('gpu-operator', {})
+
+
 @pytest.fixture(scope="session", autouse=True)
 def setup_techsupport_args(request, gpu_operator_release_name, environment):
     if environment.tech_support_tool:
         environment.tech_support_tool["args"] = ["all"]
+
+
+
+def pytest_configure(config):
+    import yaml
+    from pathlib import Path
+    suite_yaml = Path(__file__).parent / "suite.yaml"
+    if suite_yaml.exists():
+        new_res = yaml.safe_load(suite_yaml.read_text()).get("resources", {})
+        _pri = {"required": 2, "optional": 1, "none": 0}
+        existing = getattr(config, '_suite_resources', {})
+        merged = dict(existing)
+        for _k, _v in new_res.items():
+            if _pri.get(_v, 0) > _pri.get(merged.get(_k, "none"), 0):
+                merged[_k] = _v
+        config._suite_resources = merged
+
+
 

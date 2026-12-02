@@ -92,6 +92,8 @@ def validate_manifest_entry(name, entry):
 def validate_manifest(manifest, target):
     """Validate a full manifest dict for a given target.
 
+    Expects nested format: images[target] = {op_name: {entry_name: entry_dict}}.
+
     Returns a list of error strings (empty = valid).
     """
     errors = []
@@ -109,47 +111,36 @@ def validate_manifest(manifest, target):
         errors.append(f"missing target '{target}' under images")
         return errors
 
-    target_entries = images[target]
-    if not isinstance(target_entries, dict):
+    target_section = images[target]
+    if not isinstance(target_section, dict):
         errors.append(f"images.{target} is not a dict")
         return errors
 
-    for name, entry in target_entries.items():
-        errors.extend(validate_manifest_entry(name, entry))
+    for op_name, section in target_section.items():
+        if not isinstance(section, dict):
+            errors.append(f"images.{target}.{op_name} is not a dict")
+            continue
+        for name, entry in section.items():
+            errors.extend(validate_manifest_entry(f"{op_name}/{name}", entry))
 
     return errors
 
 
-def build_image_info(images, deployment_mode, download_folder="downloads",
-                     default_registry="docker.io"):
-    """Build the image_info dict from a parsed manifest's images section.
-
-    This is the core parsing loop extracted from conftest.py's _build_image_info.
-    It transforms manifest entries into the flat key-value dict that test fixtures
-    consume (e.g. 'metricsExporter.image.repository', 'gpu-operator.olm-bundle').
+def _build_op_image_info(section, download_folder, default_registry):
+    """Parse one operator's entry dict into a flat image_info sub-dict.
 
     Args:
-        images: The 'images' section of the manifest (includes 'meta' and target dicts).
-        deployment_mode: Target name ('k8', 'openshift', 'standalone', 'hypervisor').
+        section: Flat dict of {entry_name: entry_dict} for one operator.
         download_folder: Directory for local file references.
-        default_registry: Default container registry for <registry> substitution.
+        default_registry: Registry substituted for '<registry>' placeholders.
 
     Returns:
-        (image_info, errors) tuple. image_info is the parsed dict (may be partial
-        if errors occurred). errors is a list of error strings (empty = success).
+        (image_info, errors) tuple.
     """
+    image_info = {}
     errors = []
 
-    if deployment_mode not in images:
-        return {}, [f"Missing deployment mode '{deployment_mode}' in manifest"]
-
-    target_images = images[deployment_mode]
-    image_info = {}
-
-    os.makedirs(download_folder, exist_ok=True)
-    image_info['image_folder'] = download_folder
-
-    for artifact, artifact_info in target_images.items():
+    for artifact, artifact_info in section.items():
         if not isinstance(artifact_info, dict):
             continue
 
@@ -210,6 +201,8 @@ def build_image_info(images, deployment_mode, download_folder="downloads",
                 image_info[f'{artifact}.helm-chart'] = file_path
                 image_info[f'{artifact}.helm-chart.version'] = artifact_info['version']
                 image_info[f'{artifact}.helm-chart.repository'] = file_path
+                if 'secret' in artifact_info:
+                    image_info[f'{artifact}.secret'] = artifact_info['secret']
             elif kind == 'olm-bundle':
                 image_info[f'{artifact}.olm-bundle'] = file_path
                 image_info[f'{artifact}.olm-bundle.version'] = artifact_info['version']
@@ -254,3 +247,40 @@ def build_image_info(images, deployment_mode, download_folder="downloads",
                     image_info[f'{artifact}.olm-bundle.secret'] = artifact_info['secret']
 
     return image_info, errors
+
+
+def build_image_info(images, deployment_mode, download_folder="downloads",
+                     default_registry="docker.io"):
+    """Build per-operator image_info dicts from a parsed manifest's images section.
+
+    Expects nested format: images[deployment_mode] = {op_name: {entry_name: entry_dict}}.
+
+    Args:
+        images: The 'images' section of the manifest (includes 'meta' and target dicts).
+        deployment_mode: Target name ('k8', 'openshift', 'standalone', 'hypervisor').
+        download_folder: Directory for local file references.
+        default_registry: Default container registry for <registry> substitution.
+
+    Returns:
+        ({op_name: image_info_dict}, errors) tuple. Each image_info_dict is the flat
+        key-value dict consumed by test fixtures (e.g. 'gpu-operator.helm-chart',
+        'controllerManager.manager.image.repository'). errors is a list of error
+        strings prefixed with the operator name (empty = success).
+    """
+    if deployment_mode not in images:
+        return {}, [f"Missing deployment mode '{deployment_mode}' in manifest"]
+
+    os.makedirs(download_folder, exist_ok=True)
+
+    result = {}
+    all_errors = []
+
+    for op_name, section in images[deployment_mode].items():
+        if not isinstance(section, dict):
+            continue
+        info, errs = _build_op_image_info(section, download_folder, default_registry)
+        info['image_folder'] = download_folder
+        result[op_name] = info
+        all_errors.extend(f"{op_name}/{e}" for e in errs)
+
+    return result, all_errors

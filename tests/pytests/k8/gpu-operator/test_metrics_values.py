@@ -35,6 +35,7 @@ import lib.spec_util as spec_util
 import lib.metric_util as metric_util
 import lib.amdgpu as amdgpu_util
 from lib.util import K8Helper
+import lib.cluster_util as cluster_util
 
 #pytestmark = pytest.mark.skip("debugging")
 Logger = logging.getLogger("k8.test_metrics_values")
@@ -240,19 +241,51 @@ def metrics_samples(gpu_cluster, images, deviceconfig_install, environment):
     yield (idle_metrics, workload_metrics, loaded_gpu_count)
     return
 
-# Generate testcases for each metrics supported for value 
+# Generate testcases for each metrics supported for value validation.
+# Filters by GPU series and num_gpus detected at collection time to avoid
+# generating test cases that would immediately skip at runtime.
 def pytest_generate_tests(metafunc):
+    """Parametrize metrics tests based on GPU series detected at collection time.
+
+    Calls detect_cluster_gpu_info() once per collection (result is cached on
+    metafunc.config) to avoid repeated debug-pod discovery across the multiple
+    test functions that call pytest_generate_tests. This eliminates:
+      - Metrics not supported by the detected GPU series
+      - requires-multi-gpu metrics on single-GPU testbeds (e.g. FABRIC clocks)
+        unless a node probe failed — topology filter is then disabled (conservative)
+
+    Falls back to all metrics if detection fails, preserving original behavior.
+    """
     global Logger
+
+    # detect_cluster_gpu_info() caches its result on config — only one debug-pod
+    # discovery run per collection regardless of how many test functions call here.
+    if 'metric_to_test' in metafunc.fixturenames or 'prof_metric_to_test' in metafunc.fixturenames:
+        all_series, num_gpus = cluster_util.detect_cluster_gpu_info(metafunc.config)
+        # Use first detected series (homogeneous clusters); None falls back to all metrics
+        gpu_series = all_series[0] if all_series else None
+        if gpu_series:
+            Logger.info(f"pytest_generate_tests: detected {gpu_series}, num_gpus={num_gpus} — filtering metrics")
+        else:
+            Logger.warning("pytest_generate_tests: GPU series undetectable — generating all metrics (may include skips)")
+
     if 'metric_to_test' in metafunc.fixturenames:
         metrics_to_test = []
-        for entry in metric_util.get_supported_metrics(skip_profiler_metrics=True):
+        for entry in metric_util.get_supported_metrics(
+                gpu_series=gpu_series,
+                num_gpus=num_gpus,
+                skip_profiler_metrics=True):
             if entry.get('skip-validation', 'no') == 'yes':
                 continue
             metrics_to_test.append(entry['name'])
         metafunc.parametrize('metric_to_test', metrics_to_test)
+
     if 'prof_metric_to_test' in metafunc.fixturenames:
         metrics_to_test = []
-        for entry in metric_util.get_supported_metrics(skip_profiler_metrics=False):
+        for entry in metric_util.get_supported_metrics(
+                gpu_series=gpu_series,
+                num_gpus=num_gpus,
+                skip_profiler_metrics=False):
             if '_PROF_' not in entry['name']:
                 continue
             if entry.get('skip-validation', 'no') == 'yes':
@@ -333,7 +366,7 @@ def test_exporter_all_supported_metrics(gpu_cluster, metrics_samples, images, en
         # Number of GPU partitions on the node, and partitions per physical GPU.
         gpu_count = gpu_capacity if gpu_capacity > 0 else cluster_node.num_gpus
         # num_gpus counts partitions on a node partitioned at discovery; stride needs physical GPUs
-        physical_gpus = getattr(cluster_node, "num_physical_gpus", 0) or cluster_node.num_gpus
+        physical_gpus = cluster_node.num_physical_gpus or cluster_node.num_gpus
         slices_per_gpu = max(1, gpu_count // physical_gpus) if physical_gpus else 1
 
         # Pick up first sample of exporter metrics for given node
@@ -435,7 +468,7 @@ def test_exporter_metrics_completeness(gpu_cluster, images, metrics_samples, met
         gpu_capacity, _ = k8_util.k8_get_node_gpu_capacity(node_name)
         # Number of GPU partitions on the node, and partitions per physical GPU.
         total_slices = gpu_capacity if gpu_capacity > 0 else cluster_node.num_gpus
-        physical_gpus = getattr(cluster_node, "num_physical_gpus", 0) or cluster_node.num_gpus
+        physical_gpus = cluster_node.num_physical_gpus or cluster_node.num_gpus
         slices_per_gpu = max(1, total_slices // physical_gpus) if physical_gpus else 1
         # Socket-scope metrics are present only on each GPU's first partition.
         step = slices_per_gpu if metric_util.metric_scope(metric_to_test, cluster_node.gpu_series) == 'socket' else 1

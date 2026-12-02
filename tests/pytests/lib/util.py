@@ -34,6 +34,7 @@ import lib.common as common
 import lib.k8_util as k8_util
 import lib.spec_util as spec_util
 import lib.amdgpu as amdgpu_util
+from lib.framework import TestRunnerFramework
 
 Logger = logging.getLogger("k8.helper")
 LogPrettyPrinter = pprint.PrettyPrinter(indent = 2)
@@ -440,14 +441,14 @@ class K8Helper:
                                 f"Driver version mismatch on {node_name}: amd-smi reports {smi_driver_version}, expected {rocm_version}")
 
     @staticmethod
-    def update_test_runner_configmap(recipe, worker, config_map=dict(), framework="RVS", trigger="AUTO_UNHEALTHY_GPU_WATCH"):
+    def update_test_runner_configmap(recipe, worker, config_map=dict(), framework=TestRunnerFramework.RVS, trigger="AUTO_UNHEALTHY_GPU_WATCH"):
         testcase = {
                        "Recipe": recipe,
                        "Iterations": 1,
                        "StopOnFailure": True,
                        "TimeoutSeconds": 2400
                    }
-        if framework == "AGFHC":
+        if TestRunnerFramework.from_string(framework) == TestRunnerFramework.AGFHC:
             testcase["Framework"] = framework
             testcase["Arguments"] = "--ignore-dmesg,--disable-sysmon"
             #TODO try all supported arguments
@@ -647,7 +648,11 @@ class K8Helper:
             workload_config['spec'] = cr_spec
             return workload_config
         elif op_code == K8Helper.WorkloadOp.STOP_WORKLOAD:
-            # delete the workload
+            # Delete the workload and wait for the pod to fully terminate.
+            # Simply issuing the delete is not sufficient — the pod has a termination
+            # grace period (default 30s) during which the GPU process is still running.
+            # Callers that check GPU activity after STOP_WORKLOAD must not start polling
+            # until the pod is confirmed gone, otherwise they race against the grace period.
             Logger.info(f"Delete the workload with config: {workload_config}")
             ret_code, ret_stdout, ret_stderr = k8_util.k8_delete_cr(workload_config['spec'], None)
             if ret_code != 0:
@@ -655,6 +660,19 @@ class K8Helper:
                 workload_config['podStatus'] = K8Helper.PodStatus.UNKNOWN
             else:
                 workload_config['podStatus'] = K8Helper.PodStatus.STOPPED
+                # Wait for pod to be fully gone so GPU resources are released before returning.
+                pod_name = workload_config.get('pod_name', '')
+                namespace = workload_config.get('spec', {}).get('metadata', {}).get('namespace', 'default')
+                if pod_name:
+                    pod_info = [common.PodInfo(pod_name, 0, 0)]
+                    remaining = k8_util.k8_check_pod_terminated(
+                        namespace, pod_info, sleep_time=5, total_attempts=12  # up to 60s
+                    )
+                    if remaining:
+                        Logger.warn(f"Workload pod {pod_name} did not terminate within 60s — "
+                                    f"GPU resources may still be held")
+                    else:
+                        Logger.info(f"Workload pod {pod_name} terminated — GPU resources released")
             return workload_config
         return None
 
@@ -679,7 +697,7 @@ class K8Helper:
             namespace = environment.gpu_operator_namespace
 
             worker = workload_config.get("worker", node_name)
-            framework = workload_config.get("framework", "RVS")
+            framework = TestRunnerFramework.from_string(workload_config.get("framework", "RVS"))
 
             configmap = {}
             K8Helper.update_test_runner_configmap(recipe, worker, configmap, framework, trigger)
@@ -1011,6 +1029,25 @@ class K8Helper:
         Logger.info(f"===== Additional Diagnostics Collection Complete =====")
 
     @staticmethod
+    def _set_image_info_key(key, value):
+        """Write a key into the correct operator sub-dict in pytest._image_info.
+
+        Searches each operator's flat dict for a matching base key prefix
+        (e.g. 'metricsExporter.image' matches 'metricsExporter.image.repository').
+        Falls back to writing at the top level if no match is found.
+        """
+        info = getattr(pytest, "_image_info", None)
+        if info is None:
+            return
+        base = key.rsplit(".", 1)[0] if "." in key else key
+        for op_name, op_dict in info.items():
+            if isinstance(op_dict, dict):
+                if any(k.startswith(base + ".") or k == base for k in op_dict):
+                    op_dict[key] = value
+                    return
+        info[key] = value
+
+    @staticmethod
     def capture_rocm_version(namespace, pod_str, image_container_pairs):
         """
         Parse ROCm version from LD_LIBRARY_PATH inside running containers and store
@@ -1046,7 +1083,7 @@ class K8Helper:
                     match = re.search(r'/opt/rocm-([^/:]+)/', out)
                     if match:
                         rocm_version = match.group(1)
-                        pytest._image_info[f"{image_key}.rocm_version"] = rocm_version
+                        K8Helper._set_image_info_key(f"{image_key}.rocm_version", rocm_version)
                         Logger.info(f"ROCm version for {image_key}: {rocm_version}")
                         continue
                     Logger.warning(f"ROCm version pattern not found in LD_LIBRARY_PATH for {container_name} ({pod_name}): {out.strip()!r}")
@@ -1072,11 +1109,12 @@ class K8Helper:
         if not hasattr(pytest, "_image_info"):
             return
 
-        if framework == "RVS":
+        fw = TestRunnerFramework.from_string(framework)
+        if fw == TestRunnerFramework.RVS:
             tool_cmd = ["/opt/rocm/bin/rvs", "--version"]
             tool_key = f"{image_key}.rvs_version"
             tool_pattern = r'(\d+\.\d+\.\d+)'
-        elif framework == "AGFHC":
+        elif fw == TestRunnerFramework.AGFHC:
             tool_cmd = ["/opt/amd/agfhc/agfhc", "--version"]
             tool_key = f"{image_key}.agfhc_version"
             tool_pattern = r'agfhc version:\s*(\S+)'
@@ -1102,7 +1140,7 @@ class K8Helper:
                 if rc == 0 and out:
                     m = re.search(r'/opt/rocm-([^/:]+)/', out)
                     if m:
-                        pytest._image_info[f"{image_key}.rocm_version"] = m.group(1)
+                        K8Helper._set_image_info_key(f"{image_key}.rocm_version", m.group(1))
             except Exception:
                 pass
 
@@ -1111,7 +1149,7 @@ class K8Helper:
                 if rc == 0 and out:
                     m = re.search(tool_pattern, out)
                     if m:
-                        pytest._image_info[tool_key] = m.group(1)
+                        K8Helper._set_image_info_key(tool_key, m.group(1))
                         Logger.info(f"{framework} tool version: {m.group(1)}")
                         return
             except Exception:
