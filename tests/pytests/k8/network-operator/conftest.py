@@ -36,6 +36,9 @@ from lib.util import K8Helper
 LOG = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).parent
+
+
+
 NAD_DIR = BASE_DIR / "resources" / "nad"
 WORKLOAD_DIR = BASE_DIR / "resources" / "workload"
 IPPOOL_DIR = BASE_DIR / "resources" / "ippool"
@@ -139,7 +142,67 @@ def images(all_images):
 
 
 @pytest.fixture(scope="module")
-def networkconfig_install(gpu_cluster, network_operator_install, images, environment):
+def amdgpu_deviceconfig_install(gpu_cluster, gpu_operator_install, all_images, environment):
+    """Deploy amdgpu DeviceConfig before NetworkConfig creation.
+
+    On OCP, both amdgpu (GPU operator) and ionic (network operator) build kernel
+    modules via KMM and push them to the internal image registry. Creating the
+    amdgpu DeviceConfig first:
+      1. Proves the internal registry and KMM operator are healthy.
+      2. Warms up the KMM build infrastructure so the subsequent ionic build
+         (triggered by NetworkConfig) is faster and more reliable.
+
+    Skipped when no GPU nodes are present in the cluster.
+    """
+    gpu_images = all_images.get('gpu-operator', {})
+
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    if ret_code != 0 or not gpu_nodes:
+        LOG.info("No GPU nodes found — skipping amdgpu DeviceConfig creation")
+        yield
+        return
+
+    # Cleanup stale DeviceConfigs left by a previous run
+    devcfg_map = k8_util.k8_get_deviceconfigs_info(environment.gpu_operator_namespace)
+    for devcfg_name in devcfg_map:
+        k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
+    if devcfg_map:
+        time.sleep(10)
+
+    test_config = {
+        'metadata.namespace': environment.gpu_operator_namespace,
+        'driver.enable': True,
+        'driver.blacklist': True,
+        'devicePlugin.enableNodeLabeller': True,
+        'metricsExporter.enable': False,
+        'testRunner.enable': False,
+    }
+    test_config.update(gpu_images)
+
+    test_cfg_map = spec_util.build_deviceconfig_cr_template(
+        test_config, gpu_nodes, 'device-plugin', environment.amdgpu_driver_spec)
+
+    devicecfg_list = []
+    for _spec_name, tcfg in test_cfg_map.items():
+        cr_spec = spec_util.generate_k8_deviceconfig_cr(environment.gpu_operator_version, tcfg)
+        ret_code, _out, ret_stderr = k8_util.k8_create_deviceconfig_cr(cr_spec)
+        K8Helper.triage(environment, ret_code == 0,
+                        f"Failed to create amdgpu DeviceConfig: {ret_stderr}")
+        devicecfg_list.append(tcfg['metadata.name'])
+
+    K8Helper.check_deviceconfig_status(environment, devicecfg_list)
+    for devcfg in devicecfg_list:
+        K8Helper.wait_kmm_worker_completion(environment, devcfg)
+
+    yield
+
+    devcfg_map = k8_util.k8_get_deviceconfigs_info(environment.gpu_operator_namespace)
+    for devcfg_name in devcfg_map:
+        k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
+
+
+@pytest.fixture(scope="module")
+def networkconfig_install(gpu_cluster, network_operator_install, amdgpu_deviceconfig_install, images, environment):
     """Create a NetworkConfig CR to trigger workload pod deployment.
 
     Follows the deviceconfig_install pattern: cleanup existing CRs, build
@@ -201,6 +264,16 @@ def networkconfig_install(gpu_cluster, network_operator_install, images, environ
     ret_code, _, ret_stderr = k8_util.k8_create_custom_resource(cr_spec)
     K8Helper.triage(environment, ret_code == 0,
                     f"Failed to create NetworkConfig '{nc_name}': {ret_stderr}")
+
+    # When driver mode is 'networkconfig', KMM must build the ionic driver image
+    # before the network-operator creates DaemonSets.  k8_watch_daemon_set_rollout()
+    # returns immediately when no DaemonSets exist yet, so we use the same
+    # build-pod + kmm.ready-label check that the GPU operator uses.
+    if (hasattr(environment, 'ionic_driver_spec') and
+            deployment_mode == 'networkconfig'):
+        LOG.info("Waiting for KMM to build ionic driver (build pod + kmm.ready label)...")
+        nic_node_names = [n.node_name for n in nic_nodes]
+        K8Helper.wait_kmm_module_ready(environment, namespace, nc_name, nic_node_names)
 
     K8Helper.watch_for_daemon_rollout(environment, namespace, len(nic_nodes))
     time.sleep(30)

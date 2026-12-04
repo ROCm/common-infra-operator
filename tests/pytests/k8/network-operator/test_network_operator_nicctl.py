@@ -34,7 +34,10 @@ from lib.nic_util import (
     extract_nic_ids,
     get_operator_pods,
     exec_in_pod_sync,
+    get_amd_nic_nodes,
+    get_amd_vnic_nodes,
 )
+from lib.util import K8Helper
 
 from datetime import datetime
 
@@ -568,21 +571,33 @@ def test_nicctl_show_lif_statistics_json_vf(pod_type):
 
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_nicctl_commands_on_operator_pods():
+def test_nicctl_commands_on_operator_pods(environment):
     """Test: Verify operator pods are running (device-plugin, metrics-exporter, node-labeler)"""
+    nic_nodes = get_amd_nic_nodes()
+    if not nic_nodes:
+        pytest.skip("No AMD NIC nodes found in cluster")
+
+    vnic_nodes = get_amd_vnic_nodes()
+    vf_types = {"vf-device-plugin", "vf-metrics-exporter", "vf-node-labeler"}
+
     pods_by_type = get_operator_pods()
-    
+
     missing_types = []
     for pod_type, pods in pods_by_type.items():
+        if pod_type in vf_types and not vnic_nodes:
+            LOG.info("Skipping VF pod type %s — no VF nodes in cluster", pod_type)
+            continue
         if not pods:
             missing_types.append(pod_type)
         else:
-            LOG.info(f"Found {len(pods)} running {pod_type} pods")
-    
-    if missing_types:
-        pytest.fail(f"Missing operator pods: {missing_types}")
-    
-    LOG.info("All operator pod types are running")
+            LOG.info("Found %d running %s pods", len(pods), pod_type)
+
+    K8Helper.triage(
+        environment,
+        not missing_types,
+        f"Missing operator pods: {missing_types}",
+    )
+    LOG.info("All expected operator pod types are running")
 
 
 
