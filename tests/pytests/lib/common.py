@@ -57,6 +57,7 @@ class cluster_node(object):
         self._device_id = None
         self._num_gpus = 0
         self.num_physical_gpus = 0  # unlike num_gpus, never counts partitions
+        self.gpus_partitioned = False  # a GPU was not SPX/NPS1 when the node was last populated
         self._connect_kwargs = {}
         self._amdgpu_driver_version = None
         self._node_name = node_name

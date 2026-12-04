@@ -238,6 +238,53 @@ def k8_get_version():
         Logger.error(f"Failed to get Kubernetes version: {e}")
         return 1, {}
 
+_K8_VERSION_CACHE = None
+
+def k8_get_version_tuple():
+    """
+    Get the cluster's Kubernetes version as (major, minor) integers
+
+    Providers append characters to the minor version (for example "32+"), so only the
+    leading digits are used. A successful read is cached for the process, since a run sees
+    one cluster version; a failed read is never cached.
+
+    Equivalent kubectl command:
+        kubectl version        # Server Version: v<major>.<minor>.<patch>
+
+    Returns:
+        tuple: (major, minor)
+
+    Raises:
+        RuntimeError: if the version cannot be read, so callers fail loudly instead of
+            treating an API error as "too old"
+    """
+    global _K8_VERSION_CACHE
+    if _K8_VERSION_CACHE is not None:
+        return _K8_VERSION_CACHE
+    ret_code, version_info = k8_get_version()
+    major = re.match(r"(\d+)", str(version_info.get("major", "")))
+    minor = re.match(r"(\d+)", str(version_info.get("minor", "")))
+    if ret_code != 0 or not major or not minor:
+        raise RuntimeError(f"Cannot read the Kubernetes version: {version_info}")
+    _K8_VERSION_CACHE = (int(major.group(1)), int(minor.group(1)))
+    return _K8_VERSION_CACHE
+
+def k8_version_at_least(major : int, minor : int) -> bool:
+    """
+    Check that the cluster runs Kubernetes major.minor or newer
+
+    Args:
+        major: Minimum major version
+        minor: Minimum minor version
+
+    Returns:
+        bool: True if the cluster is at or above the version
+
+    Raises:
+        RuntimeError: if the version cannot be read (see k8_get_version_tuple)
+    """
+    return k8_get_version_tuple() >= (major, minor)
+
 @log_arguments
 def k8_get_nodes() -> (int, str, K8Items):
     """

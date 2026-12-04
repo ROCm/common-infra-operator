@@ -347,11 +347,11 @@ def test_deviceconfig_dra_driver_deploy(
     )
     debug_on_failure(
         environment,
-        ("gpu.amd.com" in device_class_names),
-        f"DeviceClass 'gpu.amd.com' not found. Available DeviceClasses: {device_class_names}",
+        (dra_util.DEVICE_CLASS_NAME in device_class_names),
+        f"DeviceClass '{dra_util.DEVICE_CLASS_NAME}' not found. Available DeviceClasses: {device_class_names}",
     )
 
-    Logger.info("DeviceClass 'gpu.amd.com' exists")
+    Logger.info(f"DeviceClass '{dra_util.DEVICE_CLASS_NAME}' exists")
 
     # Verify ResourceSlices are published
     ret_code, resource_slices, err = k8_util.k8_get_custom_resource_objects(
@@ -1237,7 +1237,7 @@ def test_pod_with_resource_claim(
         claim_name=claim_name,
         pod_name=pod_name,
         namespace=environment.gpu_operator_namespace,
-        device_class_gpu="gpu.amd.com",
+        device_class_gpu=dra_util.DEVICE_CLASS_NAME,
         expected_gpu_count=expected_gpu_count,
         should_allocate=should_allocate,
         environment=environment,
@@ -1531,7 +1531,7 @@ def test_multiple_resource_claims(
             node_gpu_count=node_gpu_count,
             target_node=selected_node,
             namespace=environment.gpu_operator_namespace,
-            device_class_gpu="gpu.amd.com",
+            device_class_gpu=dra_util.DEVICE_CLASS_NAME,
             environment=environment,
         )
 
@@ -2408,7 +2408,7 @@ def test_dra_gpu_sharing_via_shared_claim(
     ret_code, _, ret_stderr = dra_util.create_resource_claim(
         name=claim_name,
         namespace=namespace,
-        resource_class="gpu.amd.com",
+        resource_class=dra_util.DEVICE_CLASS_NAME,
         device_count=1,
     )
     debug_on_failure(
