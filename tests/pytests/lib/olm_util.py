@@ -504,15 +504,15 @@ def olm_verify_healthy(namespace: str, release_name: str, timeout: int = 120) ->
             time.sleep(10)
             continue
 
-        ret_code, csv_list, _ = k8_util.k8_list_clusterserviceversions()
+        ret_code, csv_list, _ = k8_util.k8_list_namespaced_custom_resource(
+            "operators.coreos.com", "v1alpha1", "clusterserviceversions", namespace)
         if ret_code != 0:
             time.sleep(10)
             continue
 
         gpu_op_csv = next(
             (csv for csv in csv_list
-             if release_name in csv['metadata']['name']
-             and csv['metadata'].get('namespace') == namespace), None)
+             if release_name in csv['metadata']['name']), None)
         if not gpu_op_csv:
             Logger.debug(f"No CSV for {release_name} in {namespace}, retrying in 10s...")
             time.sleep(10)

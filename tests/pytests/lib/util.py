@@ -262,6 +262,107 @@ class K8Helper:
         K8Helper.triage(environment, label_found, f"One or more nodes missing kmm.ready label : {label_missing}")
         return
 
+    @staticmethod
+    def wait_kmm_module_ready(environment, namespace, module_name, node_names):
+        """Wait for KMM to build and load a module on the given nodes.
+
+        Generic form of wait_kmm_worker_completion — works for any KMM Module
+        (GPU operator or network operator).  Checks in order:
+          1. Build pod  ({module_name}-build-*) reaches Succeeded
+          2. KMM worker pods (kmm-worker-{node}-*) complete
+          3. kmm.node.kubernetes.io/{namespace}.{module_name}.ready label on each node
+
+        Args:
+            namespace:   namespace where the KMM Module CR lives
+            module_name: KMM Module name (e.g. NetworkConfig CR name)
+            node_names:  iterable of node names that must carry the kmm.ready label
+        """
+        build_pods = [common.PodInfo(f"{module_name}-build", 1, 1)]
+
+        build_pod_status = set()
+        time.sleep(10)
+        for _ in range(15):
+            build_pod_status.clear()
+            status_info = k8_util.k8_check_pod_status(namespace, build_pods)
+            Logger.debug(f"[kmm] build pod status: {status_info}")
+            for pod_name, (status, _full) in status_info.items():
+                if status == 'Running':
+                    build_pod_status.add(K8Helper.PodStatus.RUNNING)
+                elif status == 'Pending':
+                    build_pod_status.add(K8Helper.PodStatus.PENDING)
+                elif status == 'Failed':
+                    build_pod_status.add(K8Helper.PodStatus.FAILED)
+                else:
+                    Logger.warn(f"[kmm] build pod status unknown: {pod_name}")
+                    build_pod_status.add(K8Helper.PodStatus.UNKNOWN)
+            if K8Helper.PodStatus.PENDING in build_pod_status or K8Helper.PodStatus.RUNNING in build_pod_status:
+                Logger.debug("[kmm] waiting 60s for build pod to complete")
+                time.sleep(60)
+            else:
+                break
+
+        # PENDING/RUNNING after the loop means build is still in progress (not a failure);
+        # the worker pod loop below waits for the image to become available.
+        K8Helper.triage(environment, K8Helper.PodStatus.FAILED not in build_pod_status, "[kmm] build pod failed")
+
+        kmm_worker_pods = [common.PodInfo(f"kmm-worker-{n}-", 1, 1) for n in node_names]
+        kmm_pod_status = set()
+        time.sleep(10)
+        # 20 iterations × 60s = 20 min; covers DKMS build via apt-packages on OCP (~15 min).
+        # Build pod runs in the same namespace as the KMM Module CR (e.g. openshift-amd-network
+        # for ionic, openshift-amd-gpu for amdgpu); worker stays in ImagePullBackOff until the
+        # build completes and the image is pushed.
+        for _ in range(20):
+            kmm_pod_status.clear()
+            status_info = k8_util.k8_check_pod_status(namespace, kmm_worker_pods)
+            Logger.debug(f"[kmm] worker pod status: {status_info}")
+            for pod_name, (status, full_pod) in status_info.items():
+                if status == 'Running':
+                    kmm_pod_status.add(K8Helper.PodStatus.RUNNING)
+                elif status == 'Pending':
+                    kmm_pod_status.add(K8Helper.PodStatus.PENDING)
+                    pod_status = full_pod.get('status', {})
+                    for cs in ((pod_status.get('container_statuses') or []) +
+                                (pod_status.get('init_container_statuses') or [])):
+                        waiting = (cs.get('state') or {}).get('waiting') or {}
+                        if waiting:
+                            Logger.info(f"[kmm] worker {pod_name}/{cs.get('name','?')}: "
+                                        f"{waiting.get('reason')} — {(waiting.get('message') or '')[:120]}")
+                elif status == 'Failed':
+                    kmm_pod_status.add(K8Helper.PodStatus.FAILED)
+                else:
+                    Logger.warn(f"[kmm] worker pod status unknown: {pod_name}")
+                    kmm_pod_status.add(K8Helper.PodStatus.UNKNOWN)
+            if K8Helper.PodStatus.PENDING in kmm_pod_status or K8Helper.PodStatus.RUNNING in kmm_pod_status:
+                Logger.debug("[kmm] waiting 60s for worker pods to complete")
+                time.sleep(60)
+            else:
+                break
+
+        K8Helper.triage(environment, K8Helper.PodStatus.PENDING not in kmm_pod_status, "[kmm] worker pod still pending")
+        K8Helper.triage(environment, K8Helper.PodStatus.RUNNING not in kmm_pod_status, "[kmm] worker pod still running")
+        K8Helper.triage(environment, K8Helper.PodStatus.FAILED not in kmm_pod_status, "[kmm] worker pod failed")
+
+        kmm_label = f"kmm.node.kubernetes.io/{namespace}.{module_name}.ready"
+        node_name_set = set(node_names)
+        label_missing = set()
+        for _ in range(8):
+            label_missing.clear()
+            ret_code, all_nodes = k8_util.k8_get_nodes()
+            K8Helper.triage(environment, ret_code == 0, "[kmm] Error listing nodes")
+            for node in all_nodes:
+                name = node['metadata']['name']
+                if name in node_name_set:
+                    if kmm_label not in node['metadata'].get('labels', {}):
+                        label_missing.add(name)
+            if label_missing:
+                Logger.warn(f"[kmm] Missing {kmm_label} on: {label_missing}")
+                time.sleep(60)
+            else:
+                break
+        K8Helper.triage(environment, not label_missing,
+                        f"[kmm] kmm.ready label missing on nodes: {label_missing}")
+
     # Check for corresponding deviceconfig created
     @staticmethod
     def check_deviceconfig_status(environment, devicecfg_list):
