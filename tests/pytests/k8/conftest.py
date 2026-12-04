@@ -23,6 +23,7 @@ import logging
 import time
 from lib import common
 import lib.helm_util as helm_util
+import lib.dra_util as dra_util
 import lib.k8_util as k8_util
 import lib.spec_util as spec_util
 import lib.npd_util as npd_util
@@ -36,6 +37,21 @@ def inbox_driver_skip(environment):
     if environment.amdgpu_driver_spec["driver-deployment"] == "inbox":
         pytest.skip("Using inbox amdgpu driver - skip")
     return
+
+@pytest.fixture(scope="module", autouse=True)
+def skip_module_below_dra_gate_minimum(request):
+    """Skip a whole module marked `pytestmark = pytest.mark.dra_gate("<gate>")` when the
+    cluster is older than that gate's minimum Kubernetes version.
+
+    Module scope matters: pytest sets up module-scoped fixtures such as the driver install
+    before function-scoped ones, so a function-scoped skip would run after an install that
+    turned the gate on, and the case would error instead of skipping. The hook
+    pytest_runtest_setup cannot do this either, since the Kubernetes client is not connected
+    yet when it runs for the first test."""
+    marker = request.node.get_closest_marker("dra_gate")
+    if marker:
+        dra_util.skip_unless_dra_gate_supported(marker.args[0])
+
 
 @pytest.fixture(scope="session")
 def gpu_operator_release_name(environment):

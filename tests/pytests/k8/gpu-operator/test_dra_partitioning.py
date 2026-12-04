@@ -59,6 +59,7 @@ import time
 import json
 import logging
 import yaml
+import lib.amdgpu as amdgpu_util
 import lib.common as common
 import lib.helm_util as helm_util
 import lib.k8_util as k8_util
@@ -136,12 +137,10 @@ def skip_module(gpu_cluster, environment):
         pytest.skip("No GPU variants found in cluster")
 
     gpu_series = gpu_variants[0]
-    if "MI2" in gpu_series:
+    if not amdgpu_util.get_gpu_features_by_series(gpu_series).get("gpu_partitioning", False):
         pytest.skip(f"GPU series {gpu_series} does not support partitioning")
-    if "MI3" not in gpu_series:
-        pytest.skip(f"GPU series {gpu_series} does not support partitioning (only MI3xx supported)")
 
-    # Cache the discovered API version for use by get_resource_slices()
+    # Cache the discovered API version on the environment
     setattr(environment, "dra_api_version", api_version)
 
     Logger.info(f"DRA partitioning tests enabled: K8s {major}.{minor}, DRA {api_version}, GPU {gpu_series}")
@@ -289,96 +288,6 @@ def deviceconfig_install(gpu_cluster, images, gpu_operator_install, create_dcm_c
     device_cfg_info = k8_util.k8_get_deviceconfigs_info(environment.gpu_operator_namespace, None)
     for devcfg_name, _ in device_cfg_info.items():
         k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
-
-
-# ---------------------------------------------------------------------------
-# ResourceSlice helpers (reused from test_dra_driver_attributes.py patterns)
-# ---------------------------------------------------------------------------
-
-def _get_dra_api_version():
-    """Return the cached DRA API version, or discover it dynamically."""
-    cached = getattr(_get_dra_api_version, "_version", None)
-    if cached:
-        return cached
-    _, _, version = dra_util.check_dra_api_available()
-    if not version:
-        version = "v1"
-    _get_dra_api_version._version = version
-    return version
-
-
-def get_resource_slices():
-    api_version = _get_dra_api_version()
-    ret_code, items, err = k8_util.k8_get_custom_resource_objects(
-        group="resource.k8s.io", version=api_version, plural="resourceslices"
-    )
-    if ret_code != 0:
-        Logger.error(f"Failed to get ResourceSlices: {err}")
-        return []
-    return items if items else []
-
-
-def get_amd_gpu_devices_from_slices(node_name=None):
-    """Extract AMD GPU devices from ResourceSlices, optionally filtered by node."""
-    resource_slices = get_resource_slices()
-    amd_devices = []
-
-    for slice_obj in resource_slices:
-        driver_name = slice_obj.get("spec", {}).get("driver", "")
-        slice_node = slice_obj.get("spec", {}).get("nodeName", "unknown")
-
-        if driver_name != "gpu.amd.com":
-            continue
-        if node_name and slice_node != node_name:
-            continue
-
-        devices = slice_obj.get("spec", {}).get("devices")
-        if devices is None:
-            continue
-
-        for device in devices:
-            device_name = device.get("name", "unknown")
-            gpu_attrs = normalize_device_attributes(device)
-            device_type = gpu_attrs.get("type", "unknown")
-
-            amd_devices.append({
-                "name": device_name,
-                "type": device_type,
-                "node_name": slice_node,
-                "attributes": gpu_attrs,
-            })
-
-    return amd_devices
-
-
-def normalize_device_attributes(device):
-    """Normalize ResourceSlice device attributes to a simple {name: value} dict.
-
-    Handles all DRA API versions:
-      - v1beta1 (K8s 1.32):    device.basic.attributes  (QualifiedName keys)
-      - v1beta2 (K8s 1.33+):   device.attributes        (QualifiedName keys)
-      - v1      (K8s 1.34+):   device.attributes        (QualifiedName keys)
-
-    QualifiedName keys are "domain/name" (e.g. "gpu.amd.com/type"); the domain
-    prefix is stripped so callers can look up attrs by short name ("type").
-    Typed-value dicts like {"string": "x"} are unwrapped to plain values.
-    """
-    simple_attrs = {}
-
-    # v1beta1 nests under device.basic; v1beta2 and v1 put attrs directly on device
-    basic = device.get("basic")
-    raw_attrs = basic.get("attributes", {}) if basic else device.get("attributes", {})
-
-    for qualified_name, attr_value in raw_attrs.items():
-        short_name = qualified_name.rsplit("/", 1)[-1]
-        if isinstance(attr_value, dict):
-            for _, actual_value in attr_value.items():
-                simple_attrs[short_name] = actual_value
-                break
-        else:
-            simple_attrs[short_name] = attr_value
-
-    return simple_attrs
 
 
 # ---------------------------------------------------------------------------
@@ -602,7 +511,7 @@ def run_dra_partition_test(gpu_cluster, environment, request, profile):
     baseline_devices = {}
     for node in gpu_nodes:
         node_name = k8_util.k8_get_node_hostname(node)
-        devices = get_amd_gpu_devices_from_slices(node_name=node_name)
+        devices = dra_util.get_amd_gpu_devices_from_slices(node_name=node_name)
         baseline_devices[node_name] = devices
         Logger.info(f"  Baseline: {node_name} has {len(devices)} DRA device(s)")
         for dev in devices:
@@ -720,7 +629,7 @@ def run_dra_partition_test(gpu_cluster, environment, request, profile):
         # Retry ResourceSlice check — DRA driver may still be publishing
         devices = []
         for attempt in range(6):
-            devices = get_amd_gpu_devices_from_slices(node_name=node_name)
+            devices = dra_util.get_amd_gpu_devices_from_slices(node_name=node_name)
             if len(devices) == expected_device_count:
                 break
             Logger.info(f"  {node_name}: Got {len(devices)} devices, expected {expected_device_count}, "

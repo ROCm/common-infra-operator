@@ -366,6 +366,13 @@ def populate_node_info_ssh(node) -> None:
     )
 
 
+def _is_partitioned(gpu_data: Dict) -> bool:
+    """True when a GPU is not in the default SPX/NPS1 layout."""
+    compute = (gpu_data.get("current_compute_partition") or "").strip()
+    memory = (gpu_data.get("current_memory_partition") or "").strip()
+    return bool(compute and memory and not (compute == "SPX" and memory == "NPS1"))
+
+
 def collect_gpu_hardware_info_by_sysfs(k8_cluster, node_name: str) -> Dict:
     """
     Collect comprehensive GPU hardware information from sysfs.
@@ -836,22 +843,36 @@ def collect_gpu_hardware_info_by_sysfs(k8_cluster, node_name: str) -> Dict:
         partitions = []
 
         # Check if GPU is partitioned
-        compute_part = gpu_data.get("current_compute_partition", "").strip()
-        memory_part = gpu_data.get("current_memory_partition", "").strip()
-        is_partitioned = compute_part and memory_part and not (compute_part == "SPX" and memory_part == "NPS1")
+        is_partitioned = _is_partitioned(gpu_data)
 
         # Get the full GPU's renderD index (if partitioned, this becomes the 8th partition)
         full_gpu_render_idx = gpu_data.get("renderIndex")
 
         # Get all renderD indices for XCP partitions
-        render_indices = xcp_renders_by_pci.get(pci_addr, [])
+        render_indices = list(xcp_renders_by_pci.get(pci_addr, []))
+
+        # amdgpu_xcp_* platform devices can lack a PCI parent (seen on MI350P with amdgpu
+        # 7.2.3), so the XCP route finds nothing. Fall back to the KFD GPU nodes on the same
+        # bus:device; location_id encodes the parent (bus/device) and partition index (function).
+        if is_partitioned and not render_indices:
+            gpu_bus_dev = pci_addr.rsplit(".", 1)[0]
+            for kfd_data in kfd_nodes.values():
+                kfd_pci = kfd_data.get("pci_addr", "")
+                kfd_render = kfd_data.get("properties", {}).get("drm_render_minor")
+                if (
+                    kfd_pci
+                    and kfd_render
+                    and str(kfd_render) != "0"
+                    and kfd_pci.rsplit(".", 1)[0] == gpu_bus_dev
+                ):
+                    render_indices.append(str(kfd_render))
 
         # If GPU is partitioned and has a renderD, include it as a partition device
         # The DRA driver treats the full GPU renderD as an additional partition in CPX mode
         if is_partitioned and full_gpu_render_idx:
             all_render_indices = sorted(set(render_indices + [str(full_gpu_render_idx)]))
         else:
-            all_render_indices = sorted(render_indices)
+            all_render_indices = sorted(set(render_indices))
 
         # Correlate XCP with KFD using renderD index as the key
         for render_idx in all_render_indices:
@@ -860,13 +881,22 @@ def collect_gpu_hardware_info_by_sysfs(k8_cluster, node_name: str) -> Dict:
             # Get XCP data for this renderD (may not exist for full GPU renderD)
             if render_idx in xcp_by_render:
                 partition_info.update(xcp_by_render[render_idx])
+                if not partition_info.get("parent_pci"):
+                    partition_info["parent_pci"] = pci_addr
             else:
-                # This is likely the full GPU renderD (no XCP device)
-                # Create a pseudo-partition entry
+                # No XCP device for this renderD: either the full GPU's own renderD or a
+                # partition known only from KFD. Create a pseudo-partition entry.
+                is_full_gpu_render = str(render_idx) == str(full_gpu_render_idx)
                 partition_info["xcp_index"] = None
-                partition_info["xcp_name"] = f"full-gpu-renderD{render_idx}"
+                partition_info["xcp_name"] = (
+                    f"full-gpu-renderD{render_idx}"
+                    if is_full_gpu_render
+                    else f"kfd-partition-renderD{render_idx}"
+                )
                 partition_info["parent_pci"] = pci_addr
-                partition_info["card_index"] = gpu_data.get("cardIndex")
+                partition_info["card_index"] = (
+                    gpu_data.get("cardIndex") if is_full_gpu_render else None
+                )
                 partition_info["render_index"] = render_idx
 
             # Get KFD data for this renderD
@@ -1168,10 +1198,17 @@ def populate_cluster_node_with_gpu_info(k8_cluster, cluster_node, node_name: str
         else:
             cluster_node.num_gpus = len(hw_info["gpus"])
         cluster_node.num_physical_gpus = len(hw_info["gpus"])
+        cluster_node.gpus_partitioned = any(_is_partitioned(gpu) for gpu in hw_info["gpus"])
+        if cluster_node.gpus_partitioned:
+            Logger.warning(
+                f"{node_name}: GPUs are not SPX/NPS1 "
+                f"(num_gpus={cluster_node.num_gpus}, num_physical_gpus={cluster_node.num_physical_gpus})"
+            )
     else:
         cluster_node.device_id = None
         cluster_node.gpu_series = None
         cluster_node.num_gpus = 0
+        cluster_node.gpus_partitioned = False
 
 
 def populate_cluster_node_with_nic_info(k8_cluster, cluster_node, node_name: str):
