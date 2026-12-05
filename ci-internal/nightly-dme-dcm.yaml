@@ -7,11 +7,11 @@
 baseline: baselines/baseline-v1.5.1.yaml
 mode: nightly
 target: k8
-rocm_version: "10.3.0"
+rocm_version: "10.4.0"
 # date: "20260923"  # optional, defaults to today
 
 overrides:
   dme:
-    version: v1.5.5
+    version: v1.5.6
   dcm:
-    version: v1.5.5
+    version: v1.5.6
