@@ -37,7 +37,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405 - XML from CloudFront (trusted, HTTPS-only)
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,7 +45,7 @@ import yaml
 
 CLOUDFRONT_BASE = "https://d2xt1y7cmoty0l.cloudfront.net"
 DOCKERHUB_ORG = "amdpsdo"
-PULL_SECRET = "docker-amdpsdo-auth"
+PULL_SECRET = "docker-amdpsdo-auth"  # nosec B105 - Kubernetes secret name, not a credential
 
 # ---------------------------------------------------------------------------
 # Component catalog — maps override component names to their artifacts.
@@ -149,7 +149,7 @@ def _s3_list_prefixes(prefix, retries=3, backoff=5):
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "gen-image-manifest/2.0"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310 - HTTPS to CloudFront only
                 body = resp.read().decode("utf-8")
             break
         except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
@@ -161,7 +161,7 @@ def _s3_list_prefixes(prefix, retries=3, backoff=5):
                 print(f"  WARNING: CloudFront listing failed for {prefix}: {exc}", file=sys.stderr)
                 return []
 
-    root = ET.fromstring(body)
+    root = ET.fromstring(body)  # nosec B314 - body from CloudFront (trusted, HTTPS-only)
     ns = ""
     if root.tag.startswith("{"):
         ns = root.tag.split("}")[0] + "}"
@@ -440,7 +440,7 @@ def _download_file(url, local_path, retries=3, backoff=5):
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "gen-image-manifest/2.0"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310 - HTTPS to CloudFront only
                 with open(local_path, "wb") as f:
                     while True:
                         chunk = resp.read(65536)
