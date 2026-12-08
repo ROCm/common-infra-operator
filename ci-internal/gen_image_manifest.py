@@ -531,6 +531,15 @@ def merge_and_write(baseline, config, tags, downloads, output_path, registries=N
                 "kind": "olm-bundle",
             }
 
+    # Omit container entries that have no location — the baseline may keep unfilled
+    # placeholder slots (e.g. driver when no --registries is provided). Every
+    # container entry must have a location or manifest validation fails at
+    # test-collection time.
+    for name, entry in list(target_entries.items()):
+        if isinstance(entry, dict) and entry.get("kind") == "container" and not entry.get("location"):
+            print(f"  omitting {name}: container entry has no location", file=sys.stderr)
+            del target_entries[name]
+
     # Strip non-target sections — output only meta + the selected target.
     # Wrap entries under the operator-name key so the output matches the nested
     # format expected by manifest_util.py and validate_manifest.py:
