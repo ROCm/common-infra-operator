@@ -1848,7 +1848,7 @@ def test_deviceconfig_dra_driver_image_registry_secret(
         environment, (len(gpu_nodes) > 0), "No nodes with AMD/GPU found in the cluster"
     )
 
-    secret_name = "test-dra-registry-secret"
+    secret_name = "test-dra-registry-secret"  # nosec B105 - test-only K8s secret name
     namespace = environment.gpu_operator_namespace
 
     # Create a dummy docker-registry secret
@@ -1857,7 +1857,7 @@ def test_deviceconfig_dra_driver_image_registry_secret(
         secret_name, "docker-registry",
         namespace=namespace,
         username="testuser",
-        password="testpassword",
+        password="testpassword",  # nosec B106 - dummy credential for test secret
         server="https://index.docker.io/v1/",
     )
     debug_on_failure(
