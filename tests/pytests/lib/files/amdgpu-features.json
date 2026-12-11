@@ -136,7 +136,6 @@
         "partition_profiles": [
           "SPX_NPS1",
           "DPX_NPS1",
-          "DPX_NPS2",
           "QPX_NPS1",
           "QPX_NPS4",
           "CPX_NPS1",
@@ -184,6 +183,7 @@
           }
         },
         "negative_partition_profiles": [
+          "DPX_NPS2",
           "DPX_NPS4",
           "QPX_NPS2"
         ],
