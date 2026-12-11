@@ -954,28 +954,30 @@ def exporter_nodeport_exp_config(request, gpu_cluster, deviceconfig_install, env
 
 
 def verify_gpu_capacity_status(environment, worker):
-    """Verify that GPU capacity equals allocatable resources on node.
+    """Verify that GPU capacity equals allocatable resources on node, and is non-zero.
 
     After partition changes, the device-plugin needs to re-advertise GPU resources
     to kubelet. This function polls the node's GPU capacity and allocatable fields
-    until they match, indicating device-plugin has successfully updated resources.
+    until they match and are non-zero, indicating device-plugin has successfully
+    registered its resources. A 0 == 0 match means kubelet has no GPU resource at all
+    and is a failure, not a pass.
 
     Args:
         environment: Test environment for error reporting.
         worker: Node hostname to check.
 
     Raises:
-        AssertionError: If capacity != allocatable after 100 seconds (10 attempts).
+        AssertionError: If capacity != allocatable or both are 0 after 100 seconds (10 attempts).
     """
     i = 0
     while i < 10:
         cap, alloc = k8_util.k8_get_node_gpu_capacity(worker)
-        if cap == alloc:
+        if cap == alloc and cap > 0:
             return
         time.sleep(10)
         i = i + 1
-    debug_on_failure(environment, i < 10,
-                     f"capacity = allocatable {cap} != {alloc}")
+    debug_on_failure(environment, False,
+                     f"GPU capacity/allocatable not usable on {worker}: capacity={cap}, allocatable={alloc}")
 
 def verify_no_label(environment, profile):
     """Verify that invalid partition profile results in failure state label.
@@ -1081,7 +1083,7 @@ def verify_label(environment, profile):
                          f"Didn't find gpu-config-profile-state=success on all nodes after 400s")
 
 
-def verify_logs(environment, log_msg_list, pod_str="config-manager", since="1800s", container=None, optional=False):
+def verify_logs(environment, log_msg_list, pod_str="config-manager", since="1800s", container=None, optional=False, max_polls=30):
     """Verify expected log messages appear in Config Manager pod logs.
 
     Polls pod logs to validate that DCM is executing expected operations.
@@ -1096,9 +1098,10 @@ def verify_logs(environment, log_msg_list, pod_str="config-manager", since="1800
         since: Time window for logs in kubectl format (default: "1800s").
         container: Specific container name to get logs from (default: None).
         optional: If True, only one message needs to match (default: False).
+        max_polls: Max 30s polls while waiting for each message (default: 30 = 15 minutes).
 
     Raises:
-        AssertionError: If required log messages not found within 15 minutes.
+        AssertionError: If required log messages not found within max_polls * 30 seconds.
     """
     global Logger
     global LogPrettyPrinter
@@ -1120,7 +1123,7 @@ def verify_logs(environment, log_msg_list, pod_str="config-manager", since="1800
     else:
         # For mandatory logs, ALL must be present
         for log_msg in log_msg_list:
-            while log_msg not in stdout and i < 30:
+            while log_msg not in stdout and i < max_polls:
                 time.sleep(30)
                 i = i + 1
                 ret_code, stdout, stderr = k8_util.k8_get_pod_logs(pod_str, namespace, since, container)
@@ -1552,10 +1555,17 @@ def run_partition_test_scenario(gpu_cluster, environment, request, profile, work
     debug_on_failure(environment, (not failed_pods), f"One or more pods are not ready - {failed_pods}")
 
     # Log verification is informational - DCM logs can change between versions
-    # The actual partition state from amd-smi is the source of truth
+    # The actual partition state from amd-smi is the source of truth.
+    # If every GPU already has the requested partition, DCM takes the no-op path and
+    # never logs "Successfully Partitioned GPUs"; it logs "Partition not required" instead.
+    expected_partition = f"{partition}_{memory}"
+    already_partitioned = all(
+        status and all(p == expected_partition for p in status.values())
+        for status in pre_partition_status.values()
+    )
     expected_logs = [
             f"Selected Profile {profile} found in the configmap",
-            "Successfully Partitioned GPUs",
+            "Partition not required" if already_partitioned else "Successfully Partitioned GPUs",
             "AMD SMI shutdown successfully",
     ]
 
@@ -1563,9 +1573,11 @@ def run_partition_test_scenario(gpu_cluster, environment, request, profile, work
     for gpu in range(GPUs):
         expected_logs.append(f"GPU ID {gpu}")
 
+    # pytest.fail() raises Failed (a BaseException), so `except Exception` would not catch it.
+    # Poll briefly only - this check must never stall the test.
     try:
-        verify_logs(environment, expected_logs)
-    except Exception as e:
+        verify_logs(environment, expected_logs, max_polls=2)
+    except (Exception, pytest.fail.Exception) as e:
         Logger.warning(f"Log verification failed (non-critical): {e}")
         Logger.warning("Continuing - will validate actual partition state from amd-smi")
 
@@ -1580,7 +1592,6 @@ def run_partition_test_scenario(gpu_cluster, environment, request, profile, work
         )
 
     # Verify final partition matches requested profile (CRITICAL CHECK)
-    expected_partition = f"{partition}_{memory}"
     Logger.info(f"Validating partition state - Expected: {expected_partition}")
     all_gpus_match = True
     for node_name, node_partition_status in post_partition_status.items():
@@ -1626,7 +1637,7 @@ def run_partition_test_scenario(gpu_cluster, environment, request, profile, work
     Logger.info("Verifying events in the testcase")
     try:
         verify_events(gpu_cluster, environment, profile, before_events, after_events)
-    except Exception as e:
+    except (Exception, pytest.fail.Exception) as e:
         Logger.warning(f"Event verification failed (non-critical): {e}")
         Logger.warning("Partition state was verified via amd-smi, so this is informational only")
 
@@ -1718,13 +1729,15 @@ def run_invalid_profile_test_scenario(gpu_cluster, environment, request, profile
     for worker in workers:
         k8_util.k8_label_node(worker, {STATE_LABEL: None})
 
-    # Apply the invalid profile label — DCM should detect and reject it
+    # Apply the unsupported profile label. The label value must be the "unsupported-<CP_NPS>"
+    # key that generate_partitioning_check() put in the ConfigMap; the bare CP_NPS name is not
+    # in the ConfigMap, so DCM would fail on an unknown profile instead of rejecting NPS.
     for worker in workers:
-        ok = k8_util.k8_label_node(worker, {PROFILE_LABEL: profile})
+        ok = k8_util.k8_label_node(worker, {PROFILE_LABEL: unsupported_key})
         debug_on_failure(environment, ok,
-                         f"Failed to apply profile label {profile} to {worker}")
+                         f"Failed to apply profile label {unsupported_key} to {worker}")
 
-    Logger.info(f"Applied invalid profile {profile}, waiting for DCM to report failure on ALL workers")
+    Logger.info(f"Applied unsupported profile {unsupported_key}, waiting for DCM to report failure on ALL workers")
 
     # Wait for DCM to report failure on EVERY worker.
     # All workers must fail — a single success means an unsupported profile was applied.
@@ -1745,8 +1758,8 @@ def run_invalid_profile_test_scenario(gpu_cluster, environment, request, profile
         time.sleep(10)
 
     debug_on_failure(environment, all_failed,
-                     f"DCM did not enter failure state on all workers for invalid profile "
-                     f"{profile} on {gpu_series} within {timeout}s — "
+                     f"DCM did not enter failure state on all workers for unsupported profile "
+                     f"{unsupported_key} on {gpu_series} within {timeout}s — "
                      f"update failure signature check if needed")
 
 
