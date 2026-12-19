@@ -310,7 +310,7 @@ def test_highres_fast_tier_metrics_present(gpu_cluster, highres_config_debian, e
                 base = m["name"].split(":")[0].lower()
                 # prometheus name may have amd_ prefix
                 found = any(base in n.lower() for n in names)
-                if not found and not m.get("skip-validation") == "yes":
+                if not found and not metric_util.get_metric_skip(m["name"], node.gpu_series, "presence")[0]:
                     failed_nodes.append(f"{node.ip_address}:scrape{idx}:missing:{m['name']}")
                     Logger.error(f"TC-2 scrape {idx}: fast-tier metric '{m['name']}' absent on {node.ip_address}")
 
@@ -377,7 +377,7 @@ def test_highres_slow_tier_metrics_present(gpu_cluster, highres_config_debian, e
 
         missing = []
         for m in slow_metrics:
-            if m.get("skip-validation") == "yes":
+            if metric_util.get_metric_skip(m["name"], node.gpu_series, "presence")[0]:
                 continue
             base = m["name"].split(":")[0].lower()
             found = any(base in n.lower() for n in last_names)

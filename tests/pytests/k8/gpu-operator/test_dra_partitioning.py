@@ -40,13 +40,14 @@ Partition Device Count Per Physical GPU:
 Prerequisites:
     - Kubernetes 1.32+ with DRA API enabled
     - GPU Operator v1.5.0+ with DRA driver support
-    - MI3xx series GPU (MI300X, MI325X, MI350X, MI350P)
+    - A GPU series that lists CPX_NPS1 in amdgpu-features.json
     - Partition profile JSON files in lib/files/
 
 Test Organization:
-    Per-GPU-series tests with parametrized partition profiles, matching the
-    pattern in test_config_manager.py. Module is skipped entirely if the GPU
-    does not support partitioning (MI2xx) or if DRA/K8s prerequisites are not met.
+    One test whose partition profiles are generated for the GPU series detected in
+    the cluster, matching the pattern in test_config_manager.py. Module is skipped
+    entirely if the GPU does not support partitioning (MI2xx) or if DRA/K8s
+    prerequisites are not met.
 """
 
 import pdb
@@ -60,6 +61,7 @@ import json
 import logging
 import yaml
 import lib.amdgpu as amdgpu_util
+import lib.cluster_util as cluster_util
 import lib.common as common
 import lib.helm_util as helm_util
 import lib.k8_util as k8_util
@@ -82,6 +84,7 @@ PARTITION_DEVICE_MULTIPLIER = {
 
 PARTITION_DEVICE_MULTIPLIER_OVERRIDES = {
     "MI350P": {"CPX": 4},
+    "MI308X": {"CPX": 4},
 }
 
 
@@ -324,18 +327,10 @@ def get_partition_status_from_pod(environment, namespace, node_name, max_retries
 def extract_partition_info(environment, amd_smi_partition_json):
     """Parse amd-smi partition output and extract GPU partition states."""
     try:
-        amd_smi_partition_info = json.loads(amd_smi_partition_json.replace("'", "\""))
-    except Exception as je:
+        return amdgpu_util.parse_amd_smi_partitions(amd_smi_partition_json)
+    except ValueError as je:
         Logger.error(f"Failed to parse amd_smi_partition JSON: {je}")
         debug_on_failure(environment, False, f"Failed to parse amd-smi-partition JSON")
-
-    current_partitions = amd_smi_partition_info.get("current_partition", [])
-    main_gpu_entries = [item for item in current_partitions
-                        if item["memory"] != "N/A" and item["accelerator_type"] != "N/A"]
-    partition_status = {}
-    for entry in main_gpu_entries:
-        partition_status[entry["gpu_id"]] = f"{entry['accelerator_type']}_{entry['memory']}"
-    return partition_status
 
 
 def verify_label(environment, profile):
@@ -455,7 +450,7 @@ def reset_dcm_profile(gpu_cluster, environment):
 # Core test scenario
 # ---------------------------------------------------------------------------
 
-def run_dra_partition_test(gpu_cluster, environment, request, profile):
+def run_dra_partition_test(gpu_cluster, environment, request, profile, images):
     """Core integration test: DCM partition change → DRA ResourceSlice update.
 
     Steps:
@@ -468,6 +463,8 @@ def run_dra_partition_test(gpu_cluster, environment, request, profile):
            a. Device count matches expected (num_gpus × partition multiplier)
            b. Device type is 'amdgpu-partition' (or 'amdgpu' for SPX_NPS1)
            c. partitionProfile attribute matches requested profile
+           d. every partition carries the attributes a pre-created partition must publish,
+              including pciBusID and pcieRoot
         7. Reset to SPX_NPS1
     """
     global Logger
@@ -621,6 +618,7 @@ def run_dra_partition_test(gpu_cluster, environment, request, profile):
 
     validation_errors = []
 
+    partition_devices = []
     for node in gpu_nodes:
         node_name = k8_util.k8_get_node_hostname(node)
         node_gpu_count = dut_node.num_gpus
@@ -670,6 +668,8 @@ def run_dra_partition_test(gpu_cluster, environment, request, profile):
                         f"expected {expected_profile_attr}"
                     )
 
+        partition_devices.extend(devices)
+
     if validation_errors:
         for err in validation_errors:
             Logger.error(f"  FAIL: {err}")
@@ -680,46 +680,44 @@ def run_dra_partition_test(gpu_cluster, environment, request, profile):
                      f"ResourceSlice validation failed after partition to {profile}:\n" +
                      "\n".join(validation_errors))
 
+    # 5d: each partition carries the attributes a pre-created partition must publish
+    if not is_full_gpu:
+        dra_driver_version = dra_util.get_dra_driver_version(images)
+        for dev in partition_devices:
+            dra_util.validate_dcm_partition_attributes(dev, environment, gpu_series, dra_driver_version)
+
 
 # ---------------------------------------------------------------------------
-# Per-GPU-series test cases
+# Test case, generated per GPU series
 # ---------------------------------------------------------------------------
 
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["CPX_NPS1"])
-def test_dra_partition_MI350X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    """Test DRA ResourceSlice update after DCM partition change on MI350X."""
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI350X':
-        pytest.skip(f"Test designed for MI350X, cluster has {gpu_series}")
-    run_dra_partition_test(gpu_cluster, environment, request, profile)
+def pytest_generate_tests(metafunc):
+    """Parametrize the DRA partition test for the GPU series detected in the cluster
+
+    Runs at collection time, so only the case for the cluster's series is generated, and
+    only when amdgpu-features.json lists CPX_NPS1 for it. A series without it, or one
+    that cannot be detected, gets a single skip-marked case that states the reason.
+    """
+    if "profile" not in metafunc.fixturenames:
+        return
+    try:
+        gpu_series = cluster_util.detect_gpu_series(metafunc.config)
+    except Exception as e:
+        Logger.warning(f"GPU series unreadable at collection: {e}")
+        gpu_series = None
+    supported = amdgpu_util.get_gpu_features_by_series(gpu_series).get("partition_profiles", [])
+    if "CPX_NPS1" in supported:
+        metafunc.parametrize("profile", ["CPX_NPS1"], ids=[f"{gpu_series}-CPX_NPS1"])
+    else:
+        reason = (
+            f"GPU series '{gpu_series}' does not list CPX_NPS1 in amdgpu-features.json"
+            if gpu_series
+            else "GPU series could not be detected from cluster"
+        )
+        metafunc.parametrize("profile", [pytest.param(None, marks=pytest.mark.skip(reason=reason))])
 
 
 @pytest.mark.level2
-@pytest.mark.parametrize("profile", ["CPX_NPS1"])
-def test_dra_partition_MI350P(gpu_cluster, deviceconfig_install, environment, request, profile):
-    """Test DRA ResourceSlice update after DCM partition change on MI350P."""
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI350P':
-        pytest.skip(f"Test designed for MI350P, cluster has {gpu_series}")
-    run_dra_partition_test(gpu_cluster, environment, request, profile)
-
-
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["CPX_NPS1"])
-def test_dra_partition_MI300X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    """Test DRA ResourceSlice update after DCM partition change on MI300X."""
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI300X':
-        pytest.skip(f"Test designed for MI300X, cluster has {gpu_series}")
-    run_dra_partition_test(gpu_cluster, environment, request, profile)
-
-
-@pytest.mark.level2
-@pytest.mark.parametrize("profile", ["CPX_NPS1"])
-def test_dra_partition_MI325X(gpu_cluster, deviceconfig_install, environment, request, profile):
-    """Test DRA ResourceSlice update after DCM partition change on MI325X."""
-    gpu_series = get_gpu_series(gpu_cluster, environment)
-    if gpu_series != 'MI325X':
-        pytest.skip(f"Test designed for MI325X, cluster has {gpu_series}")
-    run_dra_partition_test(gpu_cluster, environment, request, profile)
+def test_dra_partition(gpu_cluster, deviceconfig_install, environment, request, profile, images):
+    """Test DRA ResourceSlice update after DCM partition change on the cluster's GPU series."""
+    run_dra_partition_test(gpu_cluster, environment, request, profile, images)

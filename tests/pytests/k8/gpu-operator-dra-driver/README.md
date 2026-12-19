@@ -112,6 +112,94 @@ Device attribute validation and hardware correlation tests.
    - **Approach**: Detailed per-GPU comparison, reports exact mismatches
    - **Hardware detection**: Collects data from sysfs, DRM, and lspci
 
+### test_dra_autopartition.py
+
+AutoPartition feature gate tests, with the gate turned on through the Helm chart.
+
+The `autopartition_install` fixture upgrades the installed release in place with
+`featureGates.AutoPartition=true` (`helm upgrade --reset-values`, no uninstall) and
+waits for the plugin rollout, for every GPU node to publish devices, and for a published
+device to carry `computePartition`, which shows the gate took effect. It then puts right
+any layout a killed earlier run left behind. Every test starts from a checked state: the
+gate on, no GPU node cordoned or tainted `dra-teardown-failed`, and every GPU in SPX_NPS1,
+so one test's failed cleanup shows up as a clear failure and not a misleading one in the
+next. On teardown it resets the partition state, then upgrades again with no values to
+restore the chart defaults. The module is skipped when Device Config Manager is deployed,
+because both change the GPU partition layout and must not share a node, and when no GPU
+series on the cluster can be partitioned.
+
+**Tests (12):**
+
+1. **test_dra_autopartition_advertises_partition_devices**
+   - **Purpose**: A partition-capable GPU is advertised once per layout its model supports
+   - **Validates**: device count per GPU, supported compute and memory modes, required
+     attributes, one `gpu-<index>-mutex` counter set per GPU
+
+2. **test_dra_autopartition_gate_off_leaves_node_working**
+   - **Purpose**: Turning the gate off leaves a node with whole GPUs working
+   - **Validates**: one device per GPU again, `extendedResourceName` back on
+     `gpu.amd.com`, `gpu.amd.com-spx` gone, an `amd.com/gpu` request served
+
+3. **test_dra_autopartition_spx_device_class**
+   - **Purpose**: With the gate on, `gpu.amd.com-spx` carries the extended resource name
+   - **Validates**: `gpu.amd.com-spx` carries `extendedResourceName` and `gpu.amd.com`
+     does not, the claim generated for the Pod names `gpu.amd.com-spx`, and the device it
+     is given is a whole GPU in SPX
+
+4. **test_dra_autopartition_claim_repartitions_gpu**
+   - **Purpose**: A claim repartitions the GPU, and the layout is shared up to its count
+   - **Validates**: the claim is allocated and reserved and its Pod runs, the node and
+     `amd-smi` in the container report the claimed layout, as many Pods as the published
+     partition count run on that one GPU, and the next Pod is not given a slice of it
+   - **Parametrized**: one cpx and one dpx layout, as the model supports
+
+5. **test_dra_autopartition_whole_gpu_request_refused**
+   - **Purpose**: An `amd.com/gpu` request is refused rather than given a partition
+   - **Validates**: `amd.com/gpu` maps onto the whole-GPU DeviceClass before the node is
+     filled, every GPU is in cpx before the request, the Pod reaches a scheduler decision
+     and does not run, and nothing is allocated to it on a partitioned GPU
+
+6. **test_dra_autopartition_one_layout_per_gpu**
+   - **Purpose**: A GPU holds one compute layout at a time, while others are unaffected
+
+7. **test_dra_autopartition_memory_mode_taints**
+   - **Purpose**: A claim's memory mode taints every device on the node needing another
+
+8. **test_dra_autopartition_layout_reuse_without_reload**
+   - **Purpose**: A claim for a layout the node already holds does not reload the driver
+
+9. **test_dra_autopartition_unsupported_layout**
+   - **Purpose**: A layout the hardware cannot provide is not quietly handed over
+
+10. **test_dra_autopartition_spx_device_class_without_extended_resource_name**
+    - **Purpose**: The whole-GPU DeviceClass still exists when the extended resource name
+      is cleared (`deviceClass.extendedResourceName=""`)
+    - **Validates**: `gpu.amd.com-spx` exists, and neither it nor `gpu.amd.com` carries
+      `extendedResourceName`
+    - **Note**: Helm only; the operator's DeviceConfig does not expose this value
+
+11. **test_dra_autopartition_device_metadata_on_partition_device**
+    - **Purpose**: With AutoPartition and DeviceMetadata both on, a Pod holding a cpx
+      partition device gets its metadata file
+    - **Validates**: the plugin reports DeviceMetadata enabled, the claim is allocated and
+      its Pod runs, the node reports the GPU in the claimed layout, and the file's
+      `computePartition`, `memoryPartition`, `gpuIndex` and `pciAddr` match the slice
+    - **Note**: Needs Kubernetes 1.37. The Pod reads the file with `kubectl exec`, and
+      the check is shared with the operator suite's DeviceMetadata case
+
+12. **test_dra_autopartition_multi_device_claim**
+    - **Purpose**: One claim for several devices gets one from each GPU, whole or partitioned
+    - **Validates**: a claim for four spx devices and one for four cpx devices are each
+      given four devices of that layout on four different GPUs, the Pod runs, and the node
+      reports each GPU in the layout
+    - **Note**: Needs a node with four or more partition-capable GPUs, idle
+
+- **Fixtures**: `autopartition_install`, `gpu_cluster`, `dra_driver_namespace`, `dra_api_version`
+- **kubectl equivalents**:
+  - `kubectl get resourceslices -o yaml`
+  - `kubectl get deviceclass gpu.amd.com-spx -o yaml`
+  - `helm upgrade <release> <chart> -n <namespace> --reset-values --set featureGates.AutoPartition=true`
+
 ## Fixtures
 
 ### Session-Scoped Fixtures

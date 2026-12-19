@@ -431,6 +431,8 @@ def collect_gpu_hardware_info_by_sysfs(k8_cluster, node_name: str) -> Dict:
         "product_number",
         "serial_number",
         "vbios_version",
+        "numa_node",
+        "mem_info_vram_total",
     ]
 
     Logger.debug(f"Attributes to collect per GPU: {', '.join(attributes_to_read)}")

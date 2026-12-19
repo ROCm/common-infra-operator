@@ -2865,6 +2865,7 @@ def k8_run_curl_cmd(k8_cluster : common.k8_cluster, args : List, retry = 10) -> 
                 client.V1Container(
                     name="curl-container",
                     image="docker.io/curlimages/curl",
+                    image_pull_policy="IfNotPresent",
                     command=["curl"],
                     args=args
                 )

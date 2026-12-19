@@ -25,11 +25,14 @@ import re
 import time
 import json
 import logging
+import lib.amdgpu as amdgpu_util
+import lib.cluster_util as cluster_util
 import lib.common as common
 import lib.helm_util as helm_util
 import lib.k8_util as k8_util
 import lib.spec_util as spec_util
 import lib.dra_util as dra_util
+import lib.dra_autopartition_util as autopartition_util
 from lib.util import K8Helper
 
 Logger = logging.getLogger("k8.test_dra_driver")
@@ -753,6 +756,19 @@ def test_deviceconfig_dra_driver_mutual_exclusion(
         (not failed_pods),
         f"DRA driver pods not ready after restoring DeviceConfig - {failed_pods}",
     )
+    published, detail = dra_util.wait_until(
+        lambda: dra_util.verify_resource_slices_exist(
+            dra_api_version, "gpu.amd.com", min_count=len(gpu_nodes)
+        )[:2],
+        "ResourceSlices after restoring the DeviceConfig",
+        timeout=60,
+        interval=5,
+    )
+    debug_on_failure(
+        environment,
+        published,
+        f"DRA driver is running but published no ResourceSlices after restoring DeviceConfig - {detail}",
+    )
     Logger.info("Original DRA-enabled DeviceConfig restored successfully")
 
     if not deviceconfig_created:
@@ -1021,6 +1037,7 @@ def _verify_pod_gpu_allocation(
 
         # Create Pod using the ResourceClaim with command to list GPUs
         gpu_list_cmd = (
+            'echo "KUBERNETES_NODE_NAME=$KUBERNETES_NODE_NAME" && '
             "echo 'Listing allocated GPU devices:' && "
             "ls -la /dev/dri/ && "
             "GPU_COUNT=$(ls -1 /dev/dri/renderD* 2>/dev/null | wc -l) && "
@@ -1032,7 +1049,7 @@ def _verify_pod_gpu_allocation(
             pod_name=pod_name,
             namespace=namespace,
             resource_claim_name=claim_name,
-            image="rocm/rocm-terminal:latest",
+            image=dra_util.TEST_POD_IMAGE,
             command=["sh", "-c", gpu_list_cmd],
             node_selector=node_selector,
         )
@@ -1173,6 +1190,57 @@ def _verify_pod_gpu_allocation(
         raise
 
 
+def _verify_kubernetes_node_name(pod_name: str, namespace: str, environment):
+    """
+    Check a GPU pod sees KUBERNETES_NODE_NAME set to the node it runs on
+
+    The DRA driver injects the variable through the CDI spec at container creation.
+    The Pod prints it once and the value is read back from the Pod log.
+
+    Equivalent kubectl commands:
+        kubectl get pod <pod> -n <namespace> -o jsonpath='{.spec.nodeName}'
+        kubectl logs <pod> -n <namespace>
+
+    Args:
+        pod_name: Name of the GPU pod
+        namespace: Namespace of the pod
+        environment: Test environment
+    """
+    global Logger
+
+    read_errors = []
+
+    expected_node = ""
+    ret_code, pods = k8_util.k8_get_pods(namespace, pod_name_pattern=pod_name)
+    if ret_code == 0 and pods:
+        expected_node = pods[0]["spec"].get("node_name") or ""
+    else:
+        read_errors.append("the Pod could not be read")
+
+    node_name = ""
+    ret_code, logs, _ = k8_util.k8_get_pod_logs(pod_name, namespace)
+    if ret_code != 0:
+        read_errors.append("the Pod log could not be read")
+    else:
+        match = re.search(r"^KUBERNETES_NODE_NAME=(.*)$", logs or "", re.MULTILINE)
+        if match:
+            node_name = match.group(1).strip()
+        else:
+            read_errors.append("the value was never printed to the Pod log")
+
+    for read_error in read_errors:
+        Logger.error(f"Pod {pod_name}: {read_error}")
+
+    detail = f" - {'; '.join(read_errors)}" if read_errors else ""
+    K8Helper.triage(
+        environment,
+        node_name != "" and node_name == expected_node,
+        f"Pod {pod_name}: KUBERNETES_NODE_NAME is '{node_name}', expected the node the "
+        f"pod runs on, '{expected_node}'{detail}",
+    )
+    Logger.info(f"Pod {pod_name}: KUBERNETES_NODE_NAME is '{node_name}'")
+
+
 # ============================================================================
 # Resource Allocation Tests (migrated from standalone DRA driver tests)
 # ============================================================================
@@ -1196,6 +1264,8 @@ def test_pod_with_resource_claim(
     2. available: Request all available GPUs on a node (should allocate successfully)
        - Skipped if available_gpu_count == 1 (would be duplicate of single)
     3. over_request: Request more GPUs than available (should wait/not allocate)
+
+    Where a Pod runs, also checks it sees KUBERNETES_NODE_NAME set to its own node.
     """
     global Logger
 
@@ -1244,6 +1314,12 @@ def test_pod_with_resource_claim(
     )
 
     K8Helper.triage(environment, success, f"Test failed for scenario: {test_desc}")
+
+    if should_allocate and success:
+        _verify_kubernetes_node_name(
+            pod_name, environment.gpu_operator_namespace, environment
+        )
+
     Logger.info(f"✓ Test passed: {test_desc}")
 
     # Cleanup handled automatically by fixture
@@ -2432,7 +2508,7 @@ def test_dra_gpu_sharing_via_shared_claim(
         pod_name=pod_a_name,
         namespace=namespace,
         resource_claim_name=claim_name,
-        image="rocm/rocm-terminal:latest",
+        image=dra_util.TEST_POD_IMAGE,
         command=["sh", "-c", gpu_list_cmd],
         node_selector=node_selector,
     )
@@ -2474,7 +2550,7 @@ def test_dra_gpu_sharing_via_shared_claim(
         pod_name=pod_b_name,
         namespace=namespace,
         resource_claim_name=claim_name,
-        image="rocm/rocm-terminal:latest",
+        image=dra_util.TEST_POD_IMAGE,
         command=["sh", "-c", gpu_list_cmd],
         node_selector=node_selector,
     )
@@ -2665,17 +2741,29 @@ def test_deviceconfig_migrate_device_plugin_to_dra(
     )
     Logger.info("Device Plugin pods are running")
 
-    # Verify amd.com/gpu is allocatable
-    time.sleep(10)
+    # Verify amd.com/gpu is allocatable. Kubelet registers the plugin's capacity
+    # asynchronously after the Pod starts
     first_gpu_node_name = k8_util.k8_get_node_hostname(gpu_nodes[0])
-    gpu_capacity, gpu_allocatable = k8_util.k8_get_node_gpu_capacity(first_gpu_node_name)
+    gpu_capacity, gpu_allocatable = None, None
+
+    def gpu_registered():
+        nonlocal gpu_capacity, gpu_allocatable
+        gpu_capacity, gpu_allocatable = k8_util.k8_get_node_gpu_capacity(first_gpu_node_name)
+        return (
+            gpu_allocatable is not None and gpu_allocatable > 0,
+            f"capacity={gpu_capacity}, allocatable={gpu_allocatable}",
+        )
+
+    dra_util.wait_until(
+        gpu_registered, f"amd.com/gpu registered on {first_gpu_node_name}", timeout=90, interval=5
+    )
     Logger.info(
         f"Node {first_gpu_node_name}: amd.com/gpu capacity={gpu_capacity}, "
         f"allocatable={gpu_allocatable}"
     )
     debug_on_failure(
         environment,
-        (gpu_allocatable > 0),
+        gpu_allocatable is not None and gpu_allocatable > 0,
         f"Expected amd.com/gpu allocatable > 0 with Device Plugin, got {gpu_allocatable}",
     )
 
@@ -2954,3 +3042,752 @@ def test_dra_driver_restart_recovery(
     Logger.info(f"✓ ResourceSlice for node {target_node} is present after recovery")
 
     Logger.info("✓ Restart/recovery test completed: pod recreated and ResourceSlices restored")
+
+
+def test_dra_driver_device_in_use_is_refused(
+    request,
+    deviceconfig_install,
+    dra_api_version,
+    ensure_dra_driver_healthy,
+    environment,
+):
+    """
+    Test that a device already held by one claim is refused to a second.
+
+    Two claims on one device must not both run — the second workload is held back
+    rather than handed a device another pod is using. The scheduler never allocates
+    one device twice, so claim B is built by hand from claim A's allocation result
+    and POSTed directly.
+
+    Creates the conflicting claim and verifies:
+      1. Pod B stays Pending while Pod A holds the device
+      2. Pod B's container sits in ContainerCreating, so it reached the node
+      3. A warning on Pod B names the refused device
+      4. Pod B starts once Pod A and claim A are released
+    """
+    global Logger
+
+    namespace = environment.gpu_operator_namespace
+    claim_a, pod_a = "device-busy-claim-a", "device-busy-pod-a"
+    claim_b, pod_b = "device-busy-claim-b", "device-busy-pod-b"
+
+    # Remove leftovers from a run killed before its finalizers
+    dra_util.cleanup_pods_and_claims(
+        namespace, pod_names=[pod_a, pod_b], claim_names=[claim_a, claim_b]
+    )
+    request.addfinalizer(
+        lambda: dra_util.cleanup_pods_and_claims(
+            namespace, pod_names=[pod_a, pod_b], claim_names=[claim_a, claim_b]
+        )
+    )
+
+    ret_code, _, ret_stderr = dra_util.create_resource_claim(
+        claim_a, namespace, dra_util.DEVICE_CLASS_NAME
+    )
+    K8Helper.triage(
+        environment, ret_code == 0, f"Failed to create {claim_a}: {ret_stderr}"
+    )
+
+    ret_code, _, ret_stderr = dra_util.create_pod_with_resource_claim(
+        pod_a, namespace, claim_a, image=dra_util.TEST_POD_IMAGE
+    )
+    K8Helper.triage(
+        environment, ret_code == 0, f"Failed to create {pod_a}: {ret_stderr}"
+    )
+
+    failed_pods = k8_util.k8_check_pod_running(namespace, [common.PodInfo(pod_a, 1, 1)])
+    K8Helper.triage(
+        environment, not failed_pods, f"{pod_a} did not reach Running - {failed_pods}"
+    )
+
+    held_devices = dra_util.get_allocated_devices(
+        dra_util.get_resource_claim(claim_a, namespace)
+    )
+    K8Helper.triage(
+        environment,
+        len(held_devices) == 1,
+        f"{claim_a} holds {sorted(held_devices)}, expected one device",
+    )
+    held_device = next(iter(held_devices))
+    Logger.info(f"{pod_a} holds device {held_device}")
+
+    ret_code, _, ret_stderr = dra_util.create_resource_claim_from_allocation(
+        claim_a, namespace, claim_b
+    )
+    K8Helper.triage(
+        environment,
+        ret_code == 0,
+        f"Failed to build {claim_b} from the allocation of {claim_a}: {ret_stderr}",
+    )
+
+    ret_code, _, ret_stderr = dra_util.create_pod_with_resource_claim(
+        pod_b, namespace, claim_b, image=dra_util.TEST_POD_IMAGE
+    )
+    K8Helper.triage(
+        environment, ret_code == 0, f"Failed to create {pod_b}: {ret_stderr}"
+    )
+
+    def _check_refusal_warning():
+        ret_code, events, err = k8_util.k8_get_events(namespace, pod_name=pod_b)
+        if ret_code != 0:
+            return False, f"Failed to get events for {pod_b}: {err}"
+        warnings = [
+            event.message or "" for event in events.items if event.type == "Warning"
+        ]
+        return (
+            any(held_device in message for message in warnings),
+            f"warnings so far: {warnings}",
+        )
+
+    refused, detail = dra_util.wait_until(
+        _check_refusal_warning, f"warning on {pod_b} naming {held_device}", timeout=180
+    )
+
+    def _container_status_reported():
+        ret_code, current = k8_util.k8_get_pods(namespace, pod_name_pattern=pod_b)
+        reported = bool(
+            ret_code == 0
+            and current
+            and current[0].get("status", {}).get("container_statuses")
+        )
+        return reported, f"container status reported: {reported}"
+
+    # Waits only for the kubelet to report the container, which it can do a few seconds
+    # after the warning on a slower node. What it reports is asserted below, once, so a
+    # Pod that ran, or sits in any other state, still fails
+    dra_util.wait_until(
+        _container_status_reported,
+        f"{pod_b} container status reported",
+        timeout=60,
+        interval=5,
+    )
+
+    ret_code, pods = k8_util.k8_get_pods(namespace, pod_name_pattern=pod_b)
+    K8Helper.triage(
+        environment, ret_code == 0 and bool(pods), f"Failed to get pod {pod_b}"
+    )
+    pod_phase = pods[0].get("status", {}).get("phase", "Unknown")
+    K8Helper.triage(
+        environment,
+        pod_phase == "Pending",
+        f"{pod_b} is {pod_phase} while {pod_a} holds {held_device}, expected Pending",
+    )
+
+    waiting_reasons = [
+        (container.get("state", {}).get("waiting") or {}).get("reason")
+        for container in pods[0].get("status", {}).get("container_statuses") or []
+    ]
+    K8Helper.triage(
+        environment,
+        waiting_reasons == ["ContainerCreating"],
+        f"{pod_b} containers are {waiting_reasons}, expected ['ContainerCreating']",
+    )
+
+    K8Helper.triage(
+        environment,
+        refused,
+        f"No warning on {pod_b} names the refused device {held_device} - {detail}",
+    )
+
+    Logger.info(f"Releasing {held_device} by removing {pod_a} and {claim_a}")
+    k8_util.k8_delete_pod(pod_a, namespace)
+    k8_util.k8_check_pod_terminated(namespace, [common.PodInfo(pod_a, 1, 1)])
+    dra_util.delete_resource_claim(claim_a, namespace)
+
+    failed_pods = k8_util.k8_check_pod_running(namespace, [common.PodInfo(pod_b, 1, 1)])
+    K8Helper.triage(
+        environment,
+        not failed_pods,
+        f"{pod_b} did not start once {held_device} was released - {failed_pods}",
+    )
+
+    Logger.info(f"✓ {held_device} was refused while in use and granted once released")
+
+
+def _set_dra_gate(deviceconfig_install, environment, cmd_line_args):
+    """Set draDriver.cmdLineArguments, failing if the DeviceConfig did not take it
+
+    Args:
+        deviceconfig_install: Install fixture holding the config map
+        environment: Test environment
+        cmd_line_args: Arguments to set; an empty dict clears the field
+
+    Returns:
+        bool: True when every DeviceConfig took the change
+    """
+    applied, detail = dra_util.set_dra_driver_cmdline_arguments(
+        deviceconfig_install.test_cfg_map,
+        environment.gpu_operator_version,
+        cmd_line_args,
+    )
+    if not applied:
+        Logger.error(
+            f"Failed to set draDriver.cmdLineArguments to {cmd_line_args}: {detail}"
+        )
+    return applied
+
+
+def _plugin_args_carry_flag(namespace, expected_count, flag, expect_present=True):
+    """Report whether every live DRA driver Pod carries a flag in its container args
+
+    Args:
+        namespace: Namespace of the DRA driver Pods
+        expected_count: Number of Pods expected, one per GPU node
+        flag: Substring to look for in the Pod's command and args
+        expect_present: Whether the flag should be there
+
+    Returns:
+        Tuple of (agreed, detail) for dra_util.wait_until
+    """
+    live = dra_util.get_live_dra_driver_pods(namespace)
+    if len(live) != expected_count:
+        return False, f"{len(live)} live Pod(s), expected {expected_count}"
+    carried = {}
+    for pod in live:
+        container = (pod.get("spec", {}).get("containers") or [{}])[0]
+        args = (container.get("command") or []) + (container.get("args") or [])
+        carried[pod["metadata"]["name"]] = any(flag in arg for arg in args)
+    return all(
+        value is expect_present for value in carried.values()
+    ), f"flag in args: {carried}"
+
+
+def _start_gpu_pod(environment, request, namespace, label, suffix):
+    """Create a ResourceClaim and a Pod that uses it, and wait for the Pod to run
+
+    Cleanup is registered before anything is created, so a failure partway is still
+    undone. The caller removes the Pod and claim once its state is done.
+
+    Args:
+        environment: Test environment
+        request: Pytest request, used to register the cleanup
+        namespace: Namespace of the claim and the Pod
+        label: State being checked, for failure messages
+        suffix: Tells this state's claim and Pod names apart
+
+    Returns:
+        Tuple of (claim_name, workload_name)
+    """
+    claim_name, workload_name = f"metadata-claim-{suffix}", f"metadata-pod-{suffix}"
+    # Remove leftovers from a run killed before its finalizers
+    dra_util.cleanup_pods_and_claims(
+        namespace, pod_names=[workload_name], claim_names=[claim_name]
+    )
+    request.addfinalizer(
+        lambda: dra_util.cleanup_pods_and_claims(
+            namespace, pod_names=[workload_name], claim_names=[claim_name]
+        )
+    )
+    ret_code, _, ret_stderr = dra_util.create_resource_claim(
+        claim_name, namespace, dra_util.DEVICE_CLASS_NAME
+    )
+    K8Helper.triage(
+        environment,
+        ret_code == 0,
+        f"{label}: Failed to create {claim_name}: {ret_stderr}",
+    )
+    ret_code, _, ret_stderr = dra_util.create_pod_with_resource_claim(
+        workload_name, namespace, claim_name, image=dra_util.TEST_POD_IMAGE
+    )
+    K8Helper.triage(
+        environment,
+        ret_code == 0,
+        f"{label}: Failed to create {workload_name}: {ret_stderr}",
+    )
+    failed_pods = k8_util.k8_check_pod_running(
+        namespace, [common.PodInfo(workload_name, 1, 1)]
+    )
+    K8Helper.triage(
+        environment,
+        not failed_pods,
+        f"{label}: {workload_name} did not reach Running - {failed_pods}",
+    )
+    return claim_name, workload_name
+
+
+def test_dra_driver_device_metadata_gate(
+    request,
+    deviceconfig_install,
+    gpu_cluster,
+    environment,
+    dra_api_version,
+    ensure_dra_driver_healthy,
+):
+    """
+    Test the DeviceMetadata feature gate as it is turned on and off.
+
+    The gate is off by default. Turning it on puts the flag in the plugin's container
+    args and makes the plugin report it in the log. What a workload sees of the gate is
+    checked by test_dra_driver_device_metadata_content.
+
+    The gate-off baseline runs on any cluster. Turning the gate on needs the upstream
+    KEP-5304 gate, on by default only from Kubernetes 1.37, so the on and off-again
+    states are left out below that.
+
+    Reads the gate three ways and verifies:
+      1. Off by default: the flag is absent from the plugin args and the log
+      2. On: the flag is in the args and the log reports the gate enabled
+      3. Off again: both are gone
+      4. A GPU Pod reaches Running in every state
+    """
+    global Logger
+
+    namespace = environment.gpu_operator_namespace
+    gate_flag = "DeviceMetadata=true"
+
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    K8Helper.triage(
+        environment, ret_code == 0 and bool(gpu_nodes), "Failed to get GPU nodes"
+    )
+
+    def apply_gate(cmd_line_args):
+        K8Helper.triage(
+            environment,
+            _set_dra_gate(deviceconfig_install, environment, cmd_line_args),
+            f"The DeviceConfig did not take cmdLineArguments {cmd_line_args}",
+        )
+
+    def restore_gate():
+        Logger.info("Finalizer: clearing draDriver.cmdLineArguments")
+        _set_dra_gate(deviceconfig_install, environment, {})
+        healthy, err = dra_util.verify_dra_driver_pods_running(
+            namespace, len(gpu_nodes)
+        )
+        if not healthy:
+            Logger.error(f"DRA driver not healthy after clearing the gate: {err}")
+
+    request.addfinalizer(restore_gate)
+
+    def check_state(label, expect_enabled, suffix):
+        agreed, detail = dra_util.wait_until(
+            lambda: _plugin_args_carry_flag(
+                namespace, len(gpu_nodes), gate_flag, expect_enabled
+            ),
+            f"plugin args with DeviceMetadata {expect_enabled}",
+        )
+        K8Helper.triage(
+            environment,
+            agreed,
+            f"{label}: plugin args never settled with the gate flag "
+            f"{'present' if expect_enabled else 'absent'} - {detail}",
+        )
+
+        ok, err = dra_util.verify_dra_driver_pods_running(namespace, len(gpu_nodes))
+        K8Helper.triage(environment, ok, f"{label}: {err}")
+
+        reported, detail = dra_util.plugin_log_contains(
+            namespace, "DeviceMetadata feature gate enabled"
+        )
+        K8Helper.triage(environment, reported is not None, f"{label}: {detail}")
+        K8Helper.triage(
+            environment,
+            reported is expect_enabled,
+            f"{label}: plugin log of {detail} reports the gate enabled={reported}, "
+            f"expected {expect_enabled}",
+        )
+
+        claim_name, workload_name = _start_gpu_pod(
+            environment, request, namespace, label, suffix
+        )
+        dra_util.cleanup_pods_and_claims(
+            namespace, pod_names=[workload_name], claim_names=[claim_name]
+        )
+        Logger.info(f"✓ {label}: gate reported as {reported}, GPU Pod ran")
+
+    check_state("Gate off by default", expect_enabled=False, suffix="off-first")
+
+    verify_from = dra_util.DRA_FEATURE_GATES["DeviceMetadata"]["verify_from"]
+    if not k8_util.k8_version_at_least(*verify_from):
+        found = k8_util.k8_get_version_tuple()
+        Logger.info(
+            f"✓ Gate-off baseline only: turning DeviceMetadata on needs the upstream "
+            f"KEP-5304 gate, on by default from Kubernetes "
+            f"{verify_from[0]}.{verify_from[1]}, but cluster is running {found[0]}.{found[1]}"
+        )
+        return
+
+    Logger.info(f"Turning the DeviceMetadata gate on: feature-gates={gate_flag}")
+    apply_gate({"feature-gates": gate_flag})
+    check_state("Gate on", expect_enabled=True, suffix="on")
+
+    Logger.info("Turning the DeviceMetadata gate back off")
+    apply_gate({})
+    check_state("Gate off again", expect_enabled=False, suffix="off-again")
+
+    Logger.info("✓ DeviceMetadata gate honoured off, on and off again")
+
+
+def test_dra_driver_device_metadata_content(
+    request,
+    deviceconfig_install,
+    gpu_cluster,
+    environment,
+    dra_api_version,
+    ensure_dra_driver_healthy,
+):
+    """
+    Test the device metadata a workload sees as the DeviceMetadata gate is turned on and off.
+
+    The gate itself, its flag and log line, is checked by
+    test_dra_driver_device_metadata_gate. Here a Pod claims a GPU in each state and
+    reads the metadata file the driver provides for that claim.
+
+    The gate-off baseline runs on any cluster. Turning the gate on needs the upstream
+    KEP-5304 gate, on by default only from Kubernetes 1.37, so the on and off-again
+    states are left out below that.
+
+    Verifies:
+      1. Off by default: the Pod finds no metadata file
+      2. On: the file's PCI bus ID, product name and NUMA node match what the slice
+         publishes for the device the Pod was given
+      3. Off again: the Pod finds no metadata file
+    """
+    global Logger
+
+    namespace = environment.gpu_operator_namespace
+    gate_flag = "DeviceMetadata=true"
+
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    K8Helper.triage(
+        environment, ret_code == 0 and bool(gpu_nodes), "Failed to get GPU nodes"
+    )
+
+    def apply_gate(cmd_line_args):
+        K8Helper.triage(
+            environment,
+            _set_dra_gate(deviceconfig_install, environment, cmd_line_args),
+            f"The DeviceConfig did not take cmdLineArguments {cmd_line_args}",
+        )
+
+    def restore_gate():
+        Logger.info("Finalizer: clearing draDriver.cmdLineArguments")
+        _set_dra_gate(deviceconfig_install, environment, {})
+        healthy, err = dra_util.verify_dra_driver_pods_running(
+            namespace, len(gpu_nodes)
+        )
+        if not healthy:
+            Logger.error(f"DRA driver not healthy after clearing the gate: {err}")
+
+    request.addfinalizer(restore_gate)
+
+    def check_workload_metadata(label, expect_enabled, claim_name, workload_name):
+        metadata_file = dra_util.device_metadata_path(claim_name)
+        ret_code, content, ret_stderr = k8_util.exec_command_in_pod(
+            namespace,
+            [
+                "sh",
+                "-c",
+                f"if [ -f {metadata_file} ]; then cat {metadata_file}; "
+                f"else echo metadata-file-absent; fi",
+            ],
+            workload_name,
+        )
+        K8Helper.triage(
+            environment,
+            ret_code == 0,
+            f"{label}: Failed to read the metadata file in {workload_name}: {ret_stderr}",
+        )
+        absent = "metadata-file-absent" in content
+        K8Helper.triage(
+            environment,
+            absent is not expect_enabled,
+            f"{label}: {workload_name} {'found no' if expect_enabled else 'found a'} "
+            f"metadata file with the gate {'on' if expect_enabled else 'off'}: {content[:500]}",
+        )
+        if not expect_enabled:
+            return
+        ret_code, pods = k8_util.k8_get_pods(namespace, pod_name_pattern=workload_name)
+        K8Helper.triage(
+            environment, ret_code == 0 and bool(pods), f"{label}: {workload_name} not found"
+        )
+        dra_util.check_device_metadata(
+            environment, label, content, claim_name, namespace, pods[0]["spec"]["node_name"],
+            ["resource.kubernetes.io/pciBusID", "productName", "numaNode"],
+        )
+
+    def check_state(label, expect_enabled, suffix):
+        # The plugin restarts when the gate changes; the Pod must not start before it settles
+        settled, detail = dra_util.wait_until(
+            lambda: _plugin_args_carry_flag(
+                namespace, len(gpu_nodes), gate_flag, expect_enabled
+            ),
+            f"plugin args with DeviceMetadata {expect_enabled}",
+        )
+        K8Helper.triage(
+            environment,
+            settled,
+            f"{label}: the plugin did not settle, so the workload cannot be checked - {detail}",
+        )
+        ok, err = dra_util.verify_dra_driver_pods_running(namespace, len(gpu_nodes))
+        K8Helper.triage(environment, ok, f"{label}: {err}")
+
+        claim_name, workload_name = _start_gpu_pod(
+            environment, request, namespace, label, suffix
+        )
+        check_workload_metadata(label, expect_enabled, claim_name, workload_name)
+        dra_util.cleanup_pods_and_claims(
+            namespace, pod_names=[workload_name], claim_names=[claim_name]
+        )
+        Logger.info(f"✓ {label}: workload metadata as expected")
+
+    check_state("Gate off by default", expect_enabled=False, suffix="content-off-first")
+
+    verify_from = dra_util.DRA_FEATURE_GATES["DeviceMetadata"]["verify_from"]
+    if not k8_util.k8_version_at_least(*verify_from):
+        found = k8_util.k8_get_version_tuple()
+        Logger.info(
+            f"✓ Gate-off baseline only: turning DeviceMetadata on needs the upstream "
+            f"KEP-5304 gate, on by default from Kubernetes "
+            f"{verify_from[0]}.{verify_from[1]}, but cluster is running {found[0]}.{found[1]}"
+        )
+        return
+
+    Logger.info(f"Turning the DeviceMetadata gate on: feature-gates={gate_flag}")
+    apply_gate({"feature-gates": gate_flag})
+    check_state("Gate on", expect_enabled=True, suffix="content-on")
+
+    Logger.info("Turning the DeviceMetadata gate back off")
+    apply_gate({})
+    check_state("Gate off again", expect_enabled=False, suffix="content-off-again")
+
+    Logger.info("✓ Workload metadata honoured the gate off, on and off again")
+
+
+def pytest_generate_tests(metafunc):
+    """Parametrize the feature gate test with only the gates this cluster can run.
+
+    Runs at collection time, before any fixture. A gate below its minimum Kubernetes
+    version is still generated: asserting it does not half-enable is the point of that
+    branch. A gate at or above the minimum is dropped when the cluster cannot confirm
+    it either way, so the report carries runnable cases rather than a row of skips.
+
+    When nothing is runnable, one skip-marked parameter is emitted so the test appears
+    once with a readable reason. When detection fails, every gate is generated, since
+    extra cases are better than silently dropping coverage.
+    """
+    if "gate" not in metafunc.fixturenames:
+        return
+
+    gates = dra_util.DRA_FEATURE_GATES
+    try:
+        all_series, _ = cluster_util.detect_cluster_gpu_info(metafunc.config)
+        found = k8_util.k8_get_version_tuple()
+    except Exception as e:
+        Logger.warning(f"Gate filtering skipped, generating every gate: {e}")
+        metafunc.parametrize("gate", sorted(gates))
+        return
+
+    partitionable = any(
+        amdgpu_util.get_gpu_features_by_series(series).get("gpu_partitioning", False)
+        for series in all_series or []
+    )
+
+    runnable, dropped = [], []
+    for name in sorted(gates):
+        entry = gates[name]
+        verify_from = tuple(entry["verify_from"])
+        if found >= tuple(entry["min_version"]) and found < verify_from:
+            dropped.append(
+                f"{name} can only be confirmed from Kubernetes "
+                f"{verify_from[0]}.{verify_from[1]}, cluster is {found[0]}.{found[1]}"
+            )
+        elif found >= verify_from and entry["needs_partitionable_gpu"] and not partitionable:
+            dropped.append(f"{name} needs a GPU that can be partitioned")
+        else:
+            runnable.append(name)
+
+    if runnable:
+        metafunc.parametrize("gate", runnable)
+    else:
+        metafunc.parametrize(
+            "gate",
+            [pytest.param(None, marks=pytest.mark.skip(reason="; ".join(dropped)))],
+        )
+
+
+def test_dra_driver_feature_gate_honours_cluster_version(
+    gate,
+    request,
+    deviceconfig_install,
+    gpu_cluster,
+    environment,
+    dra_api_version,
+    ensure_dra_driver_healthy,
+):
+    """
+    Test each DRA feature gate behaves correctly for the Kubernetes version it runs on.
+
+    A single run only ever sees one Kubernetes version, so the matrix completes
+    across runs rather than inside one. Parametrised over the gate table in
+    lib/files/dra-version-support.json, which also drives the skip rules elsewhere.
+
+    Turns one gate on and verifies:
+      1. The flag reaches every plugin Pod before anything is read
+      2. At or above the gate's minimum, the feature turns on
+      3. Otherwise the driver keeps running and the probe result is recorded
+      4. The gate is cleared afterwards whether the case passed or failed
+    """
+    global Logger
+
+    namespace = environment.gpu_operator_namespace
+    entry = dra_util.DRA_FEATURE_GATES[gate]
+    min_version = tuple(entry["min_version"])
+    found = k8_util.k8_get_version_tuple()
+
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    K8Helper.triage(
+        environment, ret_code == 0 and bool(gpu_nodes), "Failed to get GPU nodes"
+    )
+    node_names = [node["metadata"]["name"] for node in gpu_nodes]
+
+    supported = found >= min_version
+    if supported and entry["k8s_gate"]:
+        Logger.info(
+            f"{gate} also needs the Kubernetes gate {entry['k8s_gate']}, which a test "
+            f"cannot turn on; recording the outcome instead of asserting it"
+        )
+
+    def apply_gate(cmd_line_args):
+        K8Helper.triage(
+            environment,
+            _set_dra_gate(deviceconfig_install, environment, cmd_line_args),
+            f"The DeviceConfig did not take cmdLineArguments {cmd_line_args}",
+        )
+
+    def restore_gate():
+        Logger.info(f"Finalizer: clearing draDriver.cmdLineArguments after {gate}")
+        _set_dra_gate(deviceconfig_install, environment, {})
+        healthy, err = dra_util.verify_dra_driver_pods_running(
+            namespace, len(gpu_nodes)
+        )
+        if not healthy:
+            Logger.error(f"DRA driver not healthy after clearing the gate: {err}")
+
+    request.addfinalizer(restore_gate)
+    if gate == "AutoPartition":
+        request.addfinalizer(
+            lambda: dra_util.reset_auto_partition_state(gpu_cluster, namespace, environment)
+        )
+
+    Logger.info(f"Turning {gate} on, cluster is {found[0]}.{found[1]}")
+    apply_gate({"feature-gates": f"{gate}=true"})
+
+    applied, detail = dra_util.wait_until(
+        lambda: _plugin_args_carry_flag(namespace, len(gpu_nodes), f"{gate}=true"),
+        f"plugin args carrying {gate}=true",
+    )
+    K8Helper.triage(
+        environment,
+        applied,
+        f"{gate}: the flag never reached every plugin Pod - {detail}",
+    )
+
+    ok, err = dra_util.verify_dra_driver_pods_running(namespace, len(gpu_nodes))
+    K8Helper.triage(environment, ok, f"{gate}: {err}")
+
+    published = {
+        node_name: len(dra_util.get_amd_gpu_devices_from_slices(node_name=node_name))
+        for node_name in node_names
+    }
+    if entry["k8s_gate"]:
+        Logger.info(f"{gate}: devices published per node {published}")
+    else:
+        K8Helper.triage(
+            environment,
+            all(published.values()),
+            f"{gate}: nodes publish no devices with the gate set - {published}",
+        )
+
+    if gate == "AutoPartition":
+        enabled = dra_util.is_auto_partition_enabled()
+    elif gate == "DeviceMetadata":
+        enabled, detail = dra_util.plugin_log_contains(
+            namespace, "DeviceMetadata feature gate enabled"
+        )
+        K8Helper.triage(
+            environment, enabled is not None, f"{gate}: {detail}"
+        )
+    else:
+        Logger.info(f"✓ {gate}: driver healthy with the gate set, no probe for it")
+        return
+
+    if supported and not entry["k8s_gate"]:
+        K8Helper.triage(
+            environment,
+            enabled,
+            f"{gate} is set and the cluster is {found[0]}.{found[1]}, at or above its "
+            f"minimum {min_version[0]}.{min_version[1]}, but the feature is not on",
+        )
+        Logger.info(f"✓ {gate}: on, as expected for Kubernetes {found[0]}.{found[1]}")
+    else:
+        Logger.info(
+            f"✓ {gate}: recorded as enabled={enabled} on Kubernetes "
+            f"{found[0]}.{found[1]}, driver healthy"
+        )
+
+
+def test_dra_driver_auto_partition_non_partitionable_gpu(
+    request,
+    deviceconfig_install,
+    gpu_cluster,
+    environment,
+    dra_api_version,
+    images,
+    ensure_dra_driver_healthy,
+):
+    """
+    Test turning AutoPartition on leaves a GPU series that cannot be partitioned alone.
+
+    These GPUs are unaffected by the gate: each stays one ordinary device, whole-GPU
+    claims keep working, and a claim asking for a cpx partition finds no match. The
+    cases for GPUs that can be partitioned are in test_dra_autopartition.py.
+
+    Turns the gate on through draDriver.cmdLineArguments and verifies:
+      1. The driver is healthy with the flag in its args
+      2. The node still advertises one whole-GPU device per GPU, with no partition devices
+      3. A whole-GPU claim is allocated and its Pod runs
+      4. A claim for a cpx device is not allocated
+      5. An amd.com/gpu Pod runs through the whole-GPU DeviceClass, whose selector also
+         accepts a device with no computePartition (left out on operator v1.5.1)
+    """
+    global Logger
+
+    dra_util.skip_unless_dra_gate_supported("AutoPartition", dra_util.get_dra_driver_version(images))
+    node = autopartition_util.first_non_partitionable_node(gpu_cluster)
+    if node is None:
+        pytest.skip("Every GPU series on this cluster can be partitioned")
+
+    namespace = environment.gpu_operator_namespace
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    K8Helper.triage(
+        environment, ret_code == 0 and bool(gpu_nodes), "Failed to get GPU nodes"
+    )
+
+    def restore_gate():
+        Logger.info("Finalizer: clearing draDriver.cmdLineArguments")
+        _set_dra_gate(deviceconfig_install, environment, {})
+        healthy, err = dra_util.verify_dra_driver_pods_running(namespace, len(gpu_nodes))
+        if not healthy:
+            Logger.error(f"DRA driver not healthy after clearing the gate: {err}")
+
+    request.addfinalizer(restore_gate)
+
+    K8Helper.triage(
+        environment,
+        _set_dra_gate(deviceconfig_install, environment, {"feature-gates": "AutoPartition=true"}),
+        "The DeviceConfig did not take cmdLineArguments AutoPartition=true",
+    )
+    agreed, detail = dra_util.wait_until(
+        lambda: _plugin_args_carry_flag(namespace, len(gpu_nodes), "AutoPartition=true"),
+        "plugin args with AutoPartition on",
+    )
+    K8Helper.triage(
+        environment, agreed, f"Plugin args never settled with the AutoPartition flag - {detail}"
+    )
+    ok, err = dra_util.verify_dra_driver_pods_running(namespace, len(gpu_nodes))
+    K8Helper.triage(environment, ok, f"DRA driver not running with AutoPartition on: {err}")
+
+    autopartition_util.check_non_partitionable_gpu(
+        environment, request, namespace, node,
+        serves_extended_resource=not autopartition_util.operator_lacks_extended_resource(environment),
+    )

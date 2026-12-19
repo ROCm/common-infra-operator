@@ -30,6 +30,7 @@ from collections import defaultdict
 from prometheus_client.parser import text_string_to_metric_families
 import lib.k8_util as k8_util
 from lib.util import K8Helper
+from lib import rocm_util
 
 Logger = logging.getLogger("lib.metricutil")
 LogPrettyPrinter = pprint.PrettyPrinter(indent = 2)
@@ -192,13 +193,32 @@ def get_metric_metadata(metric_to_test):
     return None
 
 def is_metric_contingent(metric_to_test):
+    """Return True if the metric is contingent on any condition (backward compat)."""
+    return get_contingent_type(metric_to_test) is not None
 
-    metric_metadata = get_metric_metadata(metric_to_test)
-    if metric_metadata:
-        metric_types = metric_metadata.get("type", {})
-        if metric_types.get("contingent", "no") == "yes":
-            return True
-    return False
+
+def get_contingent_type(metric_name):
+    """Return the contingent type of a metric, or None if not contingent.
+
+    Contingent types:
+      "topology"  — only valid when hardware topology condition is met
+                    (e.g. XGMI links require multi-GPU)
+      "event"     — only emitted when a specific hardware event occurs
+                    (e.g. AFID errors require actual RAS errors)
+      "workload"  — only emitted when an active GPU compute process is running
+                    (e.g. GPU_PROCESS_CU_OCCUPANCY absent when no workload)
+      None        — not contingent; always emitted on supported platforms
+    """
+    metadata = get_metric_metadata(metric_name)
+    if not metadata:
+        return None
+    val = metadata.get("type", {}).get("contingent", "no")
+    if val in ("topology", "event", "workload"):
+        return val
+    # Legacy "yes" — treat as generic contingent but not typed
+    if val == "yes":
+        return "yes"
+    return None
 
 def get_metric_support_info(metric_metadata, gpu_series, deployment_mode=None):
 
@@ -210,6 +230,81 @@ def get_metric_support_info(metric_metadata, gpu_series, deployment_mode=None):
             continue
         return support
     return None
+
+def get_metric_skip(metric_name, gpu_series, skip_type):
+    """Return (should_skip, reason) for a specific validation type on a specific GPU.
+
+    skip_type is one of:
+      "presence"  — skip checking that the metric appears in the scrape at all
+      "nonzero"   — skip checking that at least one sample is non-zero
+      "accuracy"  — skip checking that the exporter value matches amd-smi
+
+    Resolution order:
+      1. Top-level skip-validation: yes  → skips nonzero and accuracy only (legacy
+         transition). It does NOT imply skip.presence — most metrics with this flag
+         are still emitted by the exporter (e.g. GPU_HEALTH, GPU_ECC_CORRECT_TOTAL).
+         Presence is only skipped when skip.presence is explicitly set.
+      2. Top-level skip.<skip_type>      → applies to ALL GPUs
+      3. Per-GPU gpu-support entry skip.<skip_type>  → GPU-specific override
+
+    Returns:
+      (True, reason_str)  if the check should be skipped
+      (False, None)       otherwise
+    """
+    metadata = get_metric_metadata(metric_name)
+    if not metadata:
+        return False, None
+    # 1. Legacy: top-level skip-validation: yes covers nonzero and accuracy,
+    # but NOT presence (most such metrics are still emitted by the exporter).
+    if skip_type != "presence" and metadata.get("skip-validation") == "yes":
+        return True, metadata.get("skip-validation-reason", "top-level skip-validation")
+    # 2. Top-level skip dict — applies to all GPUs
+    top_reason = metadata.get("skip", {}).get(skip_type)
+    if top_reason:
+        return True, top_reason
+    # 3. Per-GPU entry in gpu-support
+    for s in metadata.get("gpu-support", []):
+        if gpu_series not in s.get("gpu", []):
+            continue
+        reason = s.get("skip", {}).get(skip_type)
+        if reason:
+            return True, reason
+        break
+    return False, None
+
+
+def is_deep_sleep_sensitive(metric_name, gpu_series):
+    """Return True if this metric's idle accuracy comparison is unreliable
+    when the GPU is in deep sleep (applies to Radeon series only).
+
+    Looks for deep-sleep-sensitive: true in the gpu-support entry for
+    this GPU series. When True, idle samples where deep sleep is active
+    should be excluded from accuracy comparison; load samples are unaffected.
+    """
+    metadata = get_metric_metadata(metric_name)
+    if not metadata:
+        return False
+    for s in metadata.get("gpu-support", []):
+        if gpu_series not in s.get("gpu", []):
+            continue
+        return bool(s.get("deep-sleep-sensitive", False))
+    return False
+
+
+def is_deep_sleep_active(amd_smi_json):
+    """Return True if any XCC die reports deep_sleep=ENABLED in this amd-smi sample.
+
+    amd_smi_json is the parsed per-sample amd-smi JSON dict.
+    Structure: {"gfx_0": {"clk": ..., "deep_sleep": "ENABLED"}, "gfx_1": ...}
+    """
+    if not isinstance(amd_smi_json, dict):
+        return False
+    for key, val in amd_smi_json.items():
+        if key.startswith("gfx_") and isinstance(val, dict):
+            if val.get("deep_sleep") == "ENABLED":
+                return True
+    return False
+
 
 def metric_scope(metric_name, gpu_series):
     """Return 'socket' for metrics emitted once per physical GPU, else 'partition'."""
@@ -649,7 +744,8 @@ def collect_host_amd_smi_samples(gpu_cluster, node_name, num_samples, interval, 
     k8_util.run_command_on_node() with chroot /host.
 
     Tries 'amd-smi' first (chroot /host so PATH includes /opt/rocm/bin), then
-    falls back to /opt/rocm/bin/amd-smi if the first attempt fails.
+    /opt/rocm/bin/amd-smi, then <ROCM_PATH>/bin/amd-smi from
+    /etc/rocm_metadata.conf on the host.
 
     Returns list of parsed JSON dicts. Returns [] and logs a warning if amd-smi
     is not found. Also writes raw samples to logdir for debugging.
@@ -667,13 +763,25 @@ def collect_host_amd_smi_samples(gpu_cluster, node_name, num_samples, interval, 
     amd_smi_candidates = ['amd-smi', '/opt/rocm/bin/amd-smi']
     amd_smi_bin = None
 
+    def _probe(candidate):
+        rc, _out = k8_util.run_command_on_node(gpu_cluster, node_name, [candidate, 'version'])
+        return rc == 0
+
     # Probe for a working amd-smi binary on the host
     for candidate in amd_smi_candidates:
-        probe_cmd = [candidate, 'version']
-        rc, _out = k8_util.run_command_on_node(gpu_cluster, node_name, probe_cmd)
-        if rc == 0:
+        if _probe(candidate):
             amd_smi_bin = candidate
             break
+
+    # Fall back to ROCM_PATH recorded in /etc/rocm_metadata.conf
+    if amd_smi_bin is None:
+        rc, conf = k8_util.run_command_on_node(
+            gpu_cluster, node_name, ['cat', rocm_util.ROCM_METADATA_FILE])
+        candidate = rocm_util.amd_smi_from_rocm_metadata(conf) if rc == 0 else None
+        if candidate:
+            amd_smi_candidates.append(candidate)
+            if _probe(candidate):
+                amd_smi_bin = candidate
 
     if amd_smi_bin is None:
         Logger.warning(

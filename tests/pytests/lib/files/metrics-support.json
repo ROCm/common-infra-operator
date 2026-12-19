@@ -3,9 +3,8 @@
     {
       "name": "GPU_AFID_ERRORS",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "type": {
-        "contingent": "yes"
+        "contingent": "event"
       },
       "gpu-support": [
         {
@@ -26,11 +25,15 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "unavailable"
+      "highres-tier": "unavailable",
+      "skip": {
+        "presence": "GPU_AFID_ERRORS is only emitted on platforms with AFID support",
+        "nonzero": "AFID error counter is 0 unless AFID errors have occurred",
+        "accuracy": "no amd-smi reference path for AFID errors"
+      }
     },
     {
       "name": "GPU_HEALTH",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -52,11 +55,14 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "skip": {
+        "accuracy": "GPU_HEALTH is a status/count value; direct amd-smi comparison not applicable"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_NODES_TOTAL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -78,7 +84,13 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "skip": {
+        "presence": "node-scoped metric with no gpu_id label; presence/value validation requires a dedicated testcase",
+        "nonzero": "node-scoped metric with no gpu_id label; validators filter by gpu_id and discard this metric's sample",
+        "accuracy": "no amd-smi per-GPU reference path for a node-level count metric"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PACKAGE_POWER",
@@ -106,7 +118,6 @@
     {
       "name": "GPU_VOLTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -119,12 +130,16 @@
         }
       ],
       "highres-tier": "none",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "nonzero": "voltage readings may be 0 when GPU is in low-power state",
+        "accuracy": "voltage amd-smi paths vary by GPU generation",
+        "presence": "deprecated on all platforms \u2014 exporter no longer emits this metric"
+      }
     },
     {
       "name": "GPU_MEMORY_VOLTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -137,12 +152,16 @@
         }
       ],
       "highres-tier": "none",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "nonzero": "voltage readings may be 0 when GPU is in low-power state",
+        "accuracy": "voltage amd-smi paths vary by GPU generation",
+        "presence": "deprecated on all platforms \u2014 exporter no longer emits this metric"
+      }
     },
     {
       "name": "GPU_GFX_VOLTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -155,7 +174,12 @@
         }
       ],
       "highres-tier": "none",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "nonzero": "voltage readings may be 0 when GPU is in low-power state",
+        "accuracy": "voltage amd-smi paths vary by GPU generation",
+        "presence": "deprecated on all platforms \u2014 exporter no longer emits this metric"
+      }
     },
     {
       "name": "GPU_AVERAGE_PACKAGE_POWER",
@@ -263,7 +287,6 @@
     {
       "name": "GPU_HBM_TEMPERATURE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -276,7 +299,10 @@
         }
       ],
       "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "accuracy": "HBM temperature amd-smi path not consistently available across GPU generations"
+      }
     },
     {
       "name": "GPU_GFX_ACTIVITY",
@@ -316,7 +342,6 @@
             "MI325X",
             "MI325X-VF",
             "MI300X",
-            "MI300A",
             "MI308X",
             "MI350P",
             "MI350X",
@@ -327,6 +352,17 @@
           "scope": "socket",
           "gpu-agent": "stats.usage.umc_activity",
           "amd-smi": "usage.umc_activity"
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "stats.usage.umc_activity",
+          "amd-smi": "usage.umc_activity",
+          "gpu": [
+            "MI300A"
+          ],
+          "skip": {
+            "nonzero": "MI300A: UMC activity counter not functional on driver 7.2.6 (ROCm 32.1); always reports 0"
+          }
         }
       ],
       "hypervisor-mode": "yes",
@@ -336,7 +372,6 @@
     },
     {
       "name": "GPU_MMA_ACTIVITY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -358,13 +393,17 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "highres-tier": "none",
+      "highres-tier": "fast",
       "highres-tolerance": 0.15,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "deprecated from driver 6.14.14 \u2014 not emitted on any platform",
+        "nonzero": "deprecated \u2014 metric value is always 0 or absent",
+        "accuracy": "deprecated \u2014 no amd-smi reference path"
+      }
     },
     {
       "name": "GPU_VCN_ACTIVITY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -386,13 +425,17 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "highres-tier": "none",
+      "highres-tier": "fast",
       "highres-tolerance": 0.15,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "deprecated from driver 6.14.14 \u2014 not emitted on any platform",
+        "nonzero": "deprecated \u2014 metric value is always 0 or absent",
+        "accuracy": "deprecated \u2014 no amd-smi reference path"
+      }
     },
     {
       "name": "GPU_JPEG_ACTIVITY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [],
@@ -410,13 +453,17 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "highres-tier": "none",
+      "highres-tier": "fast",
       "highres-tolerance": 0.15,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "deprecated from driver 6.14.14 \u2014 not emitted on any platform",
+        "nonzero": "deprecated \u2014 metric value is always 0 or absent",
+        "accuracy": "deprecated \u2014 no amd-smi reference path"
+      }
     },
     {
       "name": "PCIE_SPEED",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -439,12 +486,16 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      }
     },
     {
       "name": "PCIE_MAX_SPEED",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -453,7 +504,6 @@
             "MI325X",
             "MI325X-VF",
             "MI300X",
-            "MI300A",
             "MI308X",
             "MI300X-VF",
             "MI350X",
@@ -465,15 +515,30 @@
           "scope": "socket",
           "gpu-agent": "status.pcie_status->max_speed",
           "amd-smi": "pcie.max_pcie_speed"
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.pcie_status->max_speed",
+          "amd-smi": "pcie.max_pcie_speed",
+          "gpu": [
+            "MI300A"
+          ],
+          "skip": {
+            "presence": "MI300A APU: no discrete PCIe slot \u2014 metric not emitted by exporter"
+          }
         }
       ],
       "hypervisor-mode": "yes",
-      "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tier": "slow",
+      "highres-tolerance": 0.1,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      }
     },
     {
       "name": "PCIE_BANDWIDTH",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -492,12 +557,16 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.2
+      "highres-tolerance": 0.2,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      }
     },
     {
       "name": "GPU_ENERGY_CONSUMED",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -521,11 +590,13 @@
         }
       ],
       "highres-tier": "fast",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "accuracy": "instantaneous power and energy differ between exporter sampling and amd-smi"
+      }
     },
     {
       "name": "PCIE_REPLAY_COUNT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -545,11 +616,15 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.05,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      }
     },
     {
       "name": "PCIE_RECOVERY_COUNT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -569,11 +644,15 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.05,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      }
     },
     {
       "name": "PCIE_REPLAY_ROLLOVER_COUNT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -593,11 +672,15 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.05,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      }
     },
     {
       "name": "PCIE_NACK_SENT_COUNT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -617,11 +700,15 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.05,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      }
     },
     {
       "name": "PCIE_NACK_RECEIVED_COUNT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -641,12 +728,15 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.05,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      }
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_SYSTEM",
-      "skip-validation": "yes",
-      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:SYSTEM (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -678,12 +768,15 @@
         "fini": "v1.4.1"
       },
       "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "presence": "deprecated metric \u2014 superseded by newer label format; exporter no longer emits it",
+        "nonzero": "deprecated metric",
+        "accuracy": "deprecated metric"
+      }
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_DATA",
-      "skip-validation": "yes",
-      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:DATA (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -715,12 +808,15 @@
         "fini": "v1.4.1"
       },
       "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "presence": "deprecated metric \u2014 superseded by newer label format; exporter no longer emits it",
+        "nonzero": "deprecated metric",
+        "accuracy": "deprecated metric"
+      }
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_SOC",
-      "skip-validation": "yes",
-      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:SOC (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -752,12 +848,15 @@
         "fini": "v1.4.1"
       },
       "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "presence": "deprecated metric \u2014 superseded by newer label format; exporter no longer emits it",
+        "nonzero": "deprecated metric",
+        "accuracy": "deprecated metric"
+      }
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_FABRIC",
-      "skip-validation": "yes",
-      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:FABRIC (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -788,12 +887,15 @@
       },
       "requires-multi-gpu": true,
       "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "presence": "deprecated metric \u2014 superseded by newer label format; exporter no longer emits it",
+        "nonzero": "deprecated metric",
+        "accuracy": "deprecated metric"
+      }
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_MEMORY",
-      "skip-validation": "yes",
-      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:MEMORY (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -825,12 +927,15 @@
         "fini": "v1.4.1"
       },
       "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "presence": "deprecated metric \u2014 superseded by newer label format; exporter no longer emits it",
+        "nonzero": "deprecated metric",
+        "accuracy": "deprecated metric"
+      }
     },
     {
       "name": "GPU_CLOCK:GPU_CLOCK_TYPE_VIDEO",
-      "skip-validation": "yes",
-      "skip-validation-reason": "old label format, superseded by GPU_CLOCK:VIDEO (v1.4.2+)",
       "hypervisor-mode": "no",
       "type": {
         "labeled": {
@@ -862,7 +967,12 @@
         "fini": "v1.4.1"
       },
       "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "presence": "deprecated metric \u2014 superseded by newer label format; exporter no longer emits it",
+        "nonzero": "deprecated metric",
+        "accuracy": "deprecated metric"
+      }
     },
     {
       "name": "GPU_CLOCK:SYSTEM",
@@ -873,31 +983,49 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status",
+          "amd-smi": "clock.gfx_{idx}.clk",
           "gpu": [
             "MI210",
             "MI250",
+            "MI300X",
+            "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
-            "MI300X",
-            "MI300A",
-            "MI308X",
-            "MI300X-VF",
-            "MI350X",
             "MI350P",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status",
-          "amd-smi": "clock.gfx_{idx}.clk"
+          "amd-smi": "clock.gfx_{idx}.clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status",
+          "amd-smi": "clock.gfx_{idx}.clk",
+          "gpu": [
+            "MI300A"
+          ],
+          "skip": {
+            "accuracy": "MI300A APU: deep sleep drops actual clock below P-state Level 0 table (~117 MHz vs 164 MHz at idle); exporter reads hardware registers correctly, amd-smi reads P-state table"
+          }
         }
       ],
       "exporter-support": {
         "ini": "v1.4.2"
       },
       "hypervisor-mode": "yes",
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1
     },
     {
@@ -909,31 +1037,39 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] MEMORY",
+          "amd-smi": "clock.dclk_{idx}.clk",
           "gpu": [
             "MI210",
             "MI250",
+            "MI300A",
+            "MI300X",
+            "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
-            "MI300X",
-            "MI300A",
-            "MI308X",
-            "MI300X-VF",
-            "MI350X",
             "MI350P",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] MEMORY",
-          "amd-smi": "clock.dclk_{idx}.clk"
+          "amd-smi": "clock.dclk_{idx}.clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
         "ini": "v1.4.2"
       },
       "hypervisor-mode": "yes",
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1
     },
     {
@@ -945,31 +1081,39 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] VIDEO",
+          "amd-smi": "clock.socclk_{idx}.clk",
           "gpu": [
             "MI210",
             "MI250",
+            "MI300A",
+            "MI300X",
+            "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
-            "MI300X",
-            "MI300A",
-            "MI308X",
-            "MI300X-VF",
-            "MI350X",
             "MI350P",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] VIDEO",
-          "amd-smi": "clock.socclk_{idx}.clk"
+          "amd-smi": "clock.socclk_{idx}.clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
         "ini": "v1.4.2"
       },
       "hypervisor-mode": "no",
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1
     },
     {
@@ -981,22 +1125,30 @@
       },
       "gpu-support": [
         {
-          "gpu": [
-            "MI250",
-            "MI325X",
-            "MI325X-VF",
-            "MI300X",
-            "MI300A",
-            "MI308X",
-            "MI300X-VF",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.fclk_{idx}.clk"
+          "amd-smi": "clock.fclk_{idx}.clk",
+          "gpu": [
+            "MI250",
+            "MI300A",
+            "MI300X",
+            "MI300X-VF",
+            "MI308X",
+            "MI325X",
+            "MI325X-VF",
+            "MI350X"
+          ]
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.fclk_{idx}.clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1004,7 +1156,7 @@
       },
       "hypervisor-mode": "no",
       "requires-multi-gpu": true,
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1
     },
     {
@@ -1016,31 +1168,39 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.mem_{idx}.clk",
           "gpu": [
             "MI210",
             "MI250",
+            "MI300A",
+            "MI300X",
+            "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
-            "MI300X",
-            "MI300A",
-            "MI308X",
-            "MI300X-VF",
-            "MI350X",
             "MI350P",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.mem_{idx}.clk"
+          "amd-smi": "clock.mem_{idx}.clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
         "ini": "v1.4.2"
       },
       "hypervisor-mode": "yes",
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1
     },
     {
@@ -1052,31 +1212,39 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.vclk_{idx}.clk",
           "gpu": [
             "MI210",
             "MI250",
+            "MI300A",
+            "MI300X",
+            "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
-            "MI300X",
-            "MI300A",
-            "MI308X",
-            "MI300X-VF",
-            "MI350X",
             "MI350P",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.vclk_{idx}.clk"
+          "amd-smi": "clock.vclk_{idx}.clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
         "ini": "v1.4.2"
       },
       "hypervisor-mode": "yes",
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1
     },
     {
@@ -1088,23 +1256,31 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status",
+          "amd-smi": "clock.gfx_{idx}.min_clk",
           "gpu": [
             "MI210",
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status",
-          "amd-smi": "clock.gfx_{idx}.min_clk"
+          "amd-smi": "clock.gfx_{idx}.min_clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1123,21 +1299,29 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] MEMORY",
+          "amd-smi": "clock.dclk_{idx}.min_clk",
           "gpu": [
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
+            "MI350X"
+          ]
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] MEMORY",
+          "amd-smi": "clock.dclk_{idx}.min_clk",
+          "gpu": [
             "R7900XTX",
             "W7900"
           ],
-          "scope": "socket",
-          "gpu-agent": "status.clock_status[i] MEMORY",
-          "amd-smi": "clock.dclk_{idx}.min_clk"
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1156,23 +1340,31 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] VIDEO",
+          "amd-smi": "clock.socclk_{idx}.min_clk",
           "gpu": [
             "MI210",
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] VIDEO",
-          "amd-smi": "clock.socclk_{idx}.min_clk"
+          "amd-smi": "clock.socclk_{idx}.min_clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1191,21 +1383,29 @@
       },
       "gpu-support": [
         {
-          "gpu": [
-            "MI300X",
-            "MI300A",
-            "MI308X",
-            "MI300X-VF",
-            "MI325X",
-            "MI325X-VF",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.fclk_{idx}.min_clk"
+          "amd-smi": "clock.fclk_{idx}.min_clk",
+          "gpu": [
+            "MI300A",
+            "MI300X",
+            "MI300X-VF",
+            "MI308X",
+            "MI325X",
+            "MI325X-VF",
+            "MI350X"
+          ]
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.fclk_{idx}.min_clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1225,23 +1425,31 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.mem_{idx}.min_clk",
           "gpu": [
             "MI210",
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.mem_{idx}.min_clk"
+          "amd-smi": "clock.mem_{idx}.min_clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1260,21 +1468,29 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.vclk_{idx}.min_clk",
           "gpu": [
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
+            "MI350X"
+          ]
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.vclk_{idx}.min_clk",
+          "gpu": [
             "R7900XTX",
             "W7900"
           ],
-          "scope": "socket",
-          "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.vclk_{idx}.min_clk"
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1293,23 +1509,31 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status",
+          "amd-smi": "clock.gfx_{idx}.max_clk",
           "gpu": [
             "MI210",
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status",
-          "amd-smi": "clock.gfx_{idx}.max_clk"
+          "amd-smi": "clock.gfx_{idx}.max_clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1328,21 +1552,29 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] MEMORY",
+          "amd-smi": "clock.dclk_{idx}.max_clk",
           "gpu": [
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
+            "MI350X"
+          ]
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] MEMORY",
+          "amd-smi": "clock.dclk_{idx}.max_clk",
+          "gpu": [
             "R7900XTX",
             "W7900"
           ],
-          "scope": "socket",
-          "gpu-agent": "status.clock_status[i] MEMORY",
-          "amd-smi": "clock.dclk_{idx}.max_clk"
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1361,23 +1593,31 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] VIDEO",
+          "amd-smi": "clock.socclk_{idx}.max_clk",
           "gpu": [
             "MI210",
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] VIDEO",
-          "amd-smi": "clock.socclk_{idx}.max_clk"
+          "amd-smi": "clock.socclk_{idx}.max_clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1396,21 +1636,29 @@
       },
       "gpu-support": [
         {
-          "gpu": [
-            "MI300X",
-            "MI300A",
-            "MI308X",
-            "MI300X-VF",
-            "MI325X",
-            "MI325X-VF",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.fclk_{idx}.max_clk"
+          "amd-smi": "clock.fclk_{idx}.max_clk",
+          "gpu": [
+            "MI300A",
+            "MI300X",
+            "MI300X-VF",
+            "MI308X",
+            "MI325X",
+            "MI325X-VF",
+            "MI350X"
+          ]
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.fclk_{idx}.max_clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1430,23 +1678,31 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.mem_{idx}.max_clk",
           "gpu": [
             "MI210",
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
-            "R9700S",
-            "R7900XTX",
-            "W7900"
-          ],
+            "MI350X"
+          ]
+        },
+        {
           "scope": "socket",
           "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.mem_{idx}.max_clk"
+          "amd-smi": "clock.mem_{idx}.max_clk",
+          "gpu": [
+            "R7900XTX",
+            "R9700S",
+            "W7900"
+          ],
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1465,21 +1721,29 @@
       },
       "gpu-support": [
         {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.vclk_{idx}.max_clk",
           "gpu": [
-            "MI300X",
             "MI300A",
-            "MI308X",
+            "MI300X",
             "MI300X-VF",
+            "MI308X",
             "MI325X",
             "MI325X-VF",
             "MI350P",
-            "MI350X",
+            "MI350X"
+          ]
+        },
+        {
+          "scope": "socket",
+          "gpu-agent": "status.clock_status[i] DATA",
+          "amd-smi": "clock.vclk_{idx}.max_clk",
+          "gpu": [
             "R7900XTX",
             "W7900"
           ],
-          "scope": "socket",
-          "gpu-agent": "status.clock_status[i] DATA",
-          "amd-smi": "clock.vclk_{idx}.max_clk"
+          "deep-sleep-sensitive": true
         }
       ],
       "exporter-support": {
@@ -1492,7 +1756,6 @@
     {
       "name": "GPU_POWER_USAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -1511,7 +1774,10 @@
         }
       ],
       "highres-tier": "fast",
-      "highres-tolerance": 0.1
+      "highres-tolerance": 0.1,
+      "skip": {
+        "accuracy": "instantaneous power and energy differ between exporter sampling and amd-smi"
+      }
     },
     {
       "name": "GPU_TOTAL_VRAM",
@@ -1603,7 +1869,6 @@
             "MI325X",
             "MI325X-VF",
             "MI300X",
-            "MI300A",
             "MI308X",
             "MI300X-VF",
             "MI350X",
@@ -1614,6 +1879,16 @@
           ],
           "gpu-agent": "stats.vram_usage.total_visible_vram",
           "amd-smi": "mem_usage.total_visible_vram"
+        },
+        {
+          "gpu-agent": "stats.vram_usage.total_visible_vram",
+          "amd-smi": "mem_usage.total_visible_vram",
+          "gpu": [
+            "MI300A"
+          ],
+          "skip": {
+            "nonzero": "MI300A APU: unified HBM \u2014 visible_vram is architecturally absent; amd-smi returns N/A, exporter emits 0 by design"
+          }
         }
       ],
       "highres-tier": "slow",
@@ -1629,7 +1904,6 @@
             "MI325X",
             "MI325X-VF",
             "MI300X",
-            "MI300A",
             "MI308X",
             "MI300X-VF",
             "MI350X",
@@ -1640,6 +1914,16 @@
           ],
           "gpu-agent": "stats.vram_usage.used_visible_vram",
           "amd-smi": "mem_usage.used_visible_vram"
+        },
+        {
+          "gpu-agent": "stats.vram_usage.used_visible_vram",
+          "amd-smi": "mem_usage.used_visible_vram",
+          "gpu": [
+            "MI300A"
+          ],
+          "skip": {
+            "nonzero": "MI300A APU: unified HBM \u2014 visible_vram is architecturally absent; amd-smi returns N/A, exporter emits 0 by design"
+          }
         }
       ],
       "highres-tier": "slow",
@@ -1655,7 +1939,6 @@
             "MI325X",
             "MI325X-VF",
             "MI300X",
-            "MI300A",
             "MI308X",
             "MI300X-VF",
             "MI350X",
@@ -1666,6 +1949,16 @@
           ],
           "gpu-agent": "stats.vram_usage.free_visible_vram",
           "amd-smi": "mem_usage.free_visible_vram"
+        },
+        {
+          "gpu-agent": "stats.vram_usage.free_visible_vram",
+          "amd-smi": "mem_usage.free_visible_vram",
+          "gpu": [
+            "MI300A"
+          ],
+          "skip": {
+            "nonzero": "MI300A APU: unified HBM \u2014 visible_vram is architecturally absent; amd-smi returns N/A, exporter emits 0 by design"
+          }
         }
       ],
       "highres-tier": "slow",
@@ -1693,7 +1986,8 @@
           "gpu-agent": "stats.vram_usage.total_gtt",
           "amd-smi": "mem_usage.total_gtt"
         }
-      ]
+      ],
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_USED_GTT",
@@ -1717,7 +2011,8 @@
           "gpu-agent": "stats.vram_usage.used_gtt",
           "amd-smi": "mem_usage.used_gtt"
         }
-      ]
+      ],
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_FREE_GTT",
@@ -1741,7 +2036,8 @@
           "gpu-agent": "stats.vram_usage.free_gtt",
           "amd-smi": "mem_usage.free_gtt"
         }
-      ]
+      ],
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_VIOLATION_CURRENT_ACCUMULATED_COUNTER",
@@ -1768,7 +2064,6 @@
     },
     {
       "name": "GPU_VIOLATION_PROCESSOR_HOT_RESIDENCY_ACCUMULATED",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -1789,7 +2084,11 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_PPT_RESIDENCY_ACCUMULATED",
@@ -1817,7 +2116,6 @@
     },
     {
       "name": "GPU_VIOLATION_SOCKET_THERMAL_RESIDENCY_ACCUMULATED",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -1838,11 +2136,14 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_VR_THERMAL_RESIDENCY_ACCUMULATED",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -1863,7 +2164,11 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_HBM_THERMAL_RESIDENCY_ACCUMULATED",
@@ -1885,14 +2190,16 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "skip-validation": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_GFX_BUSY_INSTANTANEOUS",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -1909,11 +2216,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "GPU_GFX_BUSY_INSTANTANEOUS is 0 at idle; only nonzero under relevant workload",
+        "accuracy": "no amd-smi reference path for instantaneous busy metrics"
+      },
+      "highres-tier": "fast"
     },
     {
       "name": "GPU_VCN_BUSY_INSTANTANEOUS",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -1932,11 +2243,14 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "GPU_VCN_BUSY_INSTANTANEOUS is 0 at idle; only nonzero under relevant workload",
+        "accuracy": "no amd-smi reference path for instantaneous busy metrics"
+      }
     },
     {
       "name": "GPU_JPEG_BUSY_INSTANTANEOUS",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -1955,11 +2269,14 @@
       "hypervisor-mode": "yes",
       "highres-tier": "fast",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "GPU_JPEG_BUSY_INSTANTANEOUS is 0 at idle; only nonzero under relevant workload",
+        "accuracy": "no amd-smi reference path for instantaneous busy metrics"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_TOTAL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -1983,11 +2300,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_TOTAL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2011,11 +2331,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_MCA",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2039,11 +2362,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_MCA",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2067,11 +2393,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_VCN",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2095,11 +2424,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_VCN",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2123,11 +2455,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_JPEG",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2151,11 +2486,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_JPEG",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2179,11 +2517,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_IH",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2207,11 +2548,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_IH",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2235,11 +2579,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_MPIO",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2263,11 +2610,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_MPIO",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2291,11 +2641,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_SDMA",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2319,11 +2672,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_SDMA",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2347,11 +2703,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_GFX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2375,11 +2734,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_GFX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2403,11 +2765,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_MMHUB",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2431,11 +2796,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_MMHUB",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2459,11 +2827,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_ATHUB",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2487,11 +2858,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_ATHUB",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2515,11 +2889,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_BIF",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2543,11 +2920,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_BIF",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2571,11 +2951,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_HDP",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2599,11 +2982,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_HDP",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2627,11 +3013,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_XGMI_WAFL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2655,11 +3044,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_XGMI_WAFL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2683,11 +3075,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_DF",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2711,11 +3106,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_DF",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2739,11 +3137,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_SMN",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2767,11 +3168,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_SMN",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2795,11 +3199,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_SEM",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2823,11 +3230,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_SEM",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2851,11 +3261,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_MP0",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2879,11 +3292,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_MP0",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2907,11 +3323,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_MP1",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2935,11 +3354,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_MP1",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2963,11 +3385,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_FUSE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -2991,11 +3416,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_FUSE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3019,11 +3447,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_CORRECT_UMC",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3047,11 +3478,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_UNCORRECT_UMC",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu-agent": "",
@@ -3075,11 +3509,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_XGMI_NBR_0_NOP_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3102,11 +3539,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_XGMI_NBR_0_REQ_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3129,11 +3570,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_XGMI_NBR_0_RESP_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3156,11 +3601,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_XGMI_NBR_0_BEATS_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3183,11 +3632,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_XGMI_NBR_1_NOP_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3210,11 +3663,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_XGMI_NBR_1_REQ_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3237,11 +3694,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_XGMI_NBR_1_RESP_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3264,11 +3725,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_XGMI_NBR_1_BEATS_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3291,11 +3756,15 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "requires-multi-gpu": true
+      "requires-multi-gpu": true,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_XGMI_NBR_0_TX_THRPUT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3319,12 +3788,15 @@
       ],
       "hypervisor-mode": "yes",
       "requires-multi-gpu": true,
-      "highres-tier": "fast",
-      "highres-tolerance": 0.15
+      "highres-tier": "slow",
+      "highres-tolerance": 0.15,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      }
     },
     {
       "name": "GPU_XGMI_NBR_1_TX_THRPUT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3348,12 +3820,15 @@
       ],
       "hypervisor-mode": "yes",
       "requires-multi-gpu": true,
-      "highres-tier": "fast",
-      "highres-tolerance": 0.15
+      "highres-tier": "slow",
+      "highres-tolerance": 0.15,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      }
     },
     {
       "name": "GPU_XGMI_NBR_2_TX_THRPUT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3377,12 +3852,15 @@
       ],
       "hypervisor-mode": "yes",
       "requires-multi-gpu": true,
-      "highres-tier": "fast",
-      "highres-tolerance": 0.15
+      "highres-tier": "slow",
+      "highres-tolerance": 0.15,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      }
     },
     {
       "name": "GPU_XGMI_NBR_3_TX_THRPUT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3406,12 +3884,15 @@
       ],
       "hypervisor-mode": "yes",
       "requires-multi-gpu": true,
-      "highres-tier": "fast",
-      "highres-tolerance": 0.15
+      "highres-tier": "slow",
+      "highres-tolerance": 0.15,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      }
     },
     {
       "name": "GPU_XGMI_NBR_4_TX_THRPUT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3435,12 +3916,15 @@
       ],
       "hypervisor-mode": "yes",
       "requires-multi-gpu": true,
-      "highres-tier": "fast",
-      "highres-tolerance": 0.15
+      "highres-tier": "slow",
+      "highres-tolerance": 0.15,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      }
     },
     {
       "name": "GPU_XGMI_NBR_5_TX_THRPUT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3464,12 +3948,15 @@
       ],
       "hypervisor-mode": "yes",
       "requires-multi-gpu": true,
-      "highres-tier": "fast",
-      "highres-tolerance": 0.15
+      "highres-tier": "slow",
+      "highres-tolerance": 0.15,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      }
     },
     {
       "name": "GPU_XGMI_LINK_RX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3484,14 +3971,17 @@
       ],
       "requires-multi-gpu": true,
       "type": {
-        "contingent": "yes"
+        "contingent": "topology"
       },
       "highres-tier": "fast",
-      "highres-tolerance": 0.15
+      "highres-tolerance": 0.15,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      }
     },
     {
       "name": "GPU_XGMI_LINK_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3506,14 +3996,17 @@
       ],
       "requires-multi-gpu": true,
       "type": {
-        "contingent": "yes"
+        "contingent": "topology"
       },
       "highres-tier": "fast",
-      "highres-tolerance": 0.15
+      "highres-tolerance": 0.15,
+      "skip": {
+        "nonzero": "XGMI link counters are 0 unless active cross-die traffic is present",
+        "accuracy": "no amd-smi reference path for XGMI link counters"
+      }
     },
     {
       "name": "GPU_PROF_GRBM_GUI_ACTIVE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3532,11 +4025,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_SQ_WAVES",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3555,11 +4053,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_GRBM_COUNT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3578,11 +4081,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CPC_STAT_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3598,11 +4106,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CPC_STAT_IDLE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3618,11 +4131,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CPC_STAT_STALL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3638,11 +4156,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CPC_TCIU_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3658,11 +4181,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CPC_TCIU_IDLE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3678,11 +4206,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CPC_UTCL2IU_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3698,11 +4231,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CPC_UTCL2IU_IDLE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3718,11 +4256,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CPC_UTCL2IU_STALL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3738,11 +4281,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_ME1_BUSY_FOR_PACKET_DECODE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3758,11 +4306,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_ME1_DC0_SPI_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3778,11 +4331,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_UTCL1_STALL_ON_TRANSLATION",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3798,11 +4356,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_ALWAYS_COUNT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3813,11 +4376,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_ADC_VALID_CHUNK_NOT_AVAIL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3828,11 +4396,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_ADC_DISPATCH_ALLOC_DONE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3843,11 +4416,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_ADC_VALID_CHUNK_END",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3858,11 +4436,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_SYNC_FIFO_FULL_LEVEL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3873,11 +4456,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_SYNC_FIFO_FULL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3888,11 +4476,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_GD_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3903,11 +4496,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_TG_SEND",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3918,11 +4516,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_WALK_NEXT_CHUNK",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3933,11 +4536,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_STALLED_BY_SE0_SPI",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3948,11 +4556,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_STALLED_BY_SE1_SPI",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3963,11 +4576,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_STALLED_BY_SE2_SPI",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3978,11 +4596,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_STALLED_BY_SE3_SPI",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -3993,11 +4616,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_LTE_ALL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4008,11 +4636,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_SYNC_WRREQ_FIFO_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4023,11 +4656,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CANE_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4038,11 +4676,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPC_CANE_STALL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4053,11 +4696,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPF_CMP_UTCL1_STALL_ON_TRANSLATION",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4073,11 +4721,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPF_CPF_STAT_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4093,11 +4746,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPF_CPF_STAT_IDLE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4113,11 +4771,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPF_CPF_STAT_STALL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4133,11 +4796,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPF_CPF_TCIU_BUSY",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4153,11 +4821,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPF_CPF_TCIU_IDLE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4173,11 +4846,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_CPF_CPF_TCIU_STALL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4193,11 +4871,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_FETCH_SIZE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4216,11 +4899,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_WRITE_SIZE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4238,11 +4926,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_TOTAL_16_OPS",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4258,11 +4951,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_TOTAL_32_OPS",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4278,11 +4976,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_TOTAL_64_OPS",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4298,7 +5001,13 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_GUI_UTIL_PERCENT",
@@ -4321,11 +5030,11 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_OCCUPANCY_PERCENT",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4344,7 +5053,13 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_TENSOR_ACTIVE_PERCENT",
@@ -4364,11 +5079,11 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_VALU_PIPE_ISSUE_UTIL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4387,11 +5102,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_SM_ACTIVE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4410,11 +5130,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_OCCUPANCY_ELAPSED",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4432,11 +5157,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_OCCUPANCY_PER_ACTIVE_CU",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4455,11 +5185,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_OCCUPANCY_PER_CU",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4479,14 +5214,19 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROCESS_CU_OCCUPANCY",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "type": {
-        "contingent": "yes"
+        "contingent": "workload"
       },
       "gpu-support": [
         {
@@ -4505,11 +5245,15 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "CU occupancy is 0 when no compute workload is running",
+        "accuracy": "per-process CU occupancy has no direct amd-smi reference"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "GPU_PROF_SIMD_UTILIZATION",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4529,11 +5273,16 @@
           "gpu-agent": "",
           "amd-smi": ""
         }
-      ]
+      ],
+      "skip": {
+        "nonzero": "profiler metrics are 0 when profiler is not active",
+        "accuracy": "no amd-smi reference path for profiler counters",
+        "presence": "most profiler metrics require active profiler session to be emitted"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "PCIE_RX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4553,11 +5302,16 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "PCIE_TX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4577,11 +5331,16 @@
         }
       ],
       "hypervisor-mode": "yes",
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      },
+      "highres-tier": "none"
     },
     {
       "name": "PCIE_BIDIRECTIONAL_BANDWIDTH",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4598,12 +5357,17 @@
           "amd-smi": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "skip": {
+        "presence": "PCIe metrics may not be emitted on APU platforms or when PCIe link is idle",
+        "nonzero": "PCIe traffic counters and bandwidth are 0 at idle",
+        "accuracy": "no amd-smi reference path for PCIe counters in test conditions"
+      },
+      "highres-tier": "slow"
     },
     {
       "name": "GPU_VIOLATION_HBM_THERMAL_RESIDENCY_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4621,14 +5385,17 @@
           "amd-smi": "throttle.hbm_thermal_violation_activity"
         }
       ],
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_PPT_RESIDENCY_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4646,14 +5413,17 @@
           "amd-smi": "throttle.ppt_violation_activity"
         }
       ],
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_PROCESSOR_HOT_RESIDENCY_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4674,14 +5444,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_SOCKET_THERMAL_RESIDENCY_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4702,14 +5475,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_VR_THERMAL_RESIDENCY_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4730,14 +5506,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_POWER_ACCUMULATED",
       "hypervisor-mode": "yes",
-      "skip-validation": "yes",
       "type": {
         "array": {
           "label": "xcc_index"
@@ -4758,14 +5537,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_THERMAL_ACCUMULATED",
       "hypervisor-mode": "yes",
-      "skip-validation": "yes",
       "type": {
         "array": {
           "label": "xcc_index"
@@ -4786,14 +5568,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_LOW_UTILIZATION_ACCUMULATED",
       "hypervisor-mode": "yes",
-      "skip-validation": "yes",
       "type": {
         "array": {
           "label": "xcc_index"
@@ -4814,14 +5599,16 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "accuracy": "validation details not yet characterized for GPU_VIOLATION_LOW_UTILIZATION_ACCUMULATED"
+      }
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_TOTAL_ACCUMULATED",
       "hypervisor-mode": "yes",
-      "skip-validation": "yes",
       "type": {
         "array": {
           "label": "xcc_index"
@@ -4842,14 +5629,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "slow",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_THERMAL_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "type": {
         "array": {
           "label": "xcc_index"
@@ -4871,14 +5661,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_POWER_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "type": {
         "array": {
           "label": "xcc_index"
@@ -4900,14 +5693,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_LOW_UTILIZATION_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "type": {
         "array": {
           "label": "xcc_index"
@@ -4929,14 +5725,17 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VIOLATION_GFX_CLOCK_BELOW_HOST_LIMIT_TOTAL_PERCENTAGE",
       "hypervisor-mode": "no",
-      "skip-validation": "yes",
       "type": {
         "array": {
           "label": "xcc_index"
@@ -4958,13 +5757,16 @@
       "exporter-support": {
         "ini": "v1.4.2"
       },
-      "highres-tier": "fast",
+      "highres-tier": "unavailable",
       "highres-tolerance": 0.1,
-      "highres-known-zero-at-idle": true
+      "highres-known-zero-at-idle": true,
+      "skip": {
+        "nonzero": "violation percentage metrics are 0 unless GPU is under thermal/power stress",
+        "accuracy": "no amd-smi reference path for violation percentage metrics"
+      }
     },
     {
       "name": "GPU_VRAM_MAX_BANDWIDTH",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -4985,11 +5787,14 @@
           "gpu-agent": ""
         }
       ],
-      "hypervisor-mode": "yes"
+      "hypervisor-mode": "yes",
+      "skip": {
+        "accuracy": "theoretical max bandwidth is a fixed hardware property; no amd-smi dynamic reference"
+      },
+      "highres-tier": "fast"
     },
     {
       "name": "GPU_ECC_DEFERRED_ATHUB",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5013,11 +5818,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_BIF",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5041,11 +5849,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_DF",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5069,11 +5880,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_FUSE",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5097,11 +5911,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_GFX",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5125,11 +5942,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_HDP",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5153,11 +5973,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_IH",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5181,11 +6004,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_JPEG",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5209,11 +6035,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_MCA",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5237,11 +6066,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_MMHUB",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5265,11 +6097,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_MP0",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5293,11 +6128,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_MP1",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5321,11 +6159,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_MPIO",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5349,11 +6190,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_SDMA",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5377,11 +6221,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_SEM",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5405,11 +6252,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_SMN",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5433,11 +6283,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_TOTAL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5461,11 +6314,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_UMC",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5489,11 +6345,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_VCN",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5517,11 +6376,14 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     },
     {
       "name": "GPU_ECC_DEFERRED_XGMI_WAFL",
-      "skip-validation": "yes",
       "gpu-support": [
         {
           "gpu": [
@@ -5545,7 +6407,11 @@
       ],
       "hypervisor-mode": "yes",
       "highres-tier": "slow",
-      "highres-tolerance": 0.05
+      "highres-tolerance": 0.05,
+      "skip": {
+        "nonzero": "ECC counters are 0 unless hardware errors have occurred; not expected in normal test runs",
+        "accuracy": "no reliable amd-smi reference path for per-block ECC counters in test conditions"
+      }
     }
   ]
 }

@@ -305,7 +305,7 @@ def test_highres_fast_tier_metrics_present(gpu_cluster, highres_config_docker, e
         for idx, raw in enumerate(samples):
             names = _metric_names(raw)
             for m in fast_metrics:
-                if m.get("skip-validation") == "yes":
+                if metric_util.get_metric_skip(m["name"], node.gpu_series, "presence")[0]:
                     continue
                 base = m["name"].split(":")[0].lower()
                 if not any(base in n.lower() for n in names):
@@ -366,7 +366,7 @@ def test_highres_slow_tier_metrics_present(gpu_cluster, highres_config_docker, e
 
         # Assert all supported slow-tier metrics are present
         for m in slow_metrics:
-            if m.get("skip-validation") == "yes":
+            if metric_util.get_metric_skip(m["name"], node.gpu_series, "presence")[0]:
                 continue
             base = m["name"].split(":")[0].lower()
             if not any(base in n.lower() for n in last_names):

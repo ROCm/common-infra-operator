@@ -30,6 +30,7 @@ import pytest
 import time
 import logging
 import re
+import lib.common as common
 import lib.k8_util as k8_util
 import lib.dra_util as dra_util
 import lib.amdgpu as amdgpu_util
@@ -113,7 +114,7 @@ def gpu_hardware_info(gpu_cluster, environment):
     return hardware_data
 
 
-def test_dra_driver_device_attributes(dra_driver_install, environment, gpu_cluster):
+def test_dra_driver_device_attributes(dra_driver_install, environment, gpu_cluster, images):
     """Test that DRA driver advertises all required device attributes.
 
     This test validates that the DRA driver correctly advertises all required
@@ -213,30 +214,40 @@ def test_dra_driver_device_attributes(dra_driver_install, environment, gpu_clust
 
     Logger.info(f"Found {len(amd_devices)} AMD GPU device(s) in ResourceSlices")
 
-    # Track device types
-    full_gpu_count = 0
-    partition_count = 0
+    # Each device shape has its own required attributes
+    validators = {
+        dra_util.DEVICE_SHAPE_FULL_GPU: dra_util.validate_full_gpu_attributes,
+        dra_util.DEVICE_SHAPE_DCM_PARTITION: dra_util.validate_dcm_partition_attributes,
+        dra_util.DEVICE_SHAPE_AUTO_PARTITION: dra_util.validate_auto_partition_attributes,
+    }
+    shape_counts = {shape: 0 for shape in validators}
+    series_by_node = {node.host_name: node.gpu_series for node in gpu_cluster.cluster_nodes}
+    dra_driver_version = dra_util.get_dra_driver_version(images)
 
     # Validate each device
     for device in amd_devices:
         device_type = device.get("type", "")
 
-        if device_type == "amdgpu":
-            full_gpu_count += 1
-            dra_util.validate_full_gpu_attributes(device, environment)
-        elif device_type == "amdgpu-partition":
-            partition_count += 1
-            dra_util.validate_partition_attributes(device, environment)
-        else:
+        if device_type not in ("amdgpu", "amdgpu-partition"):
             Logger.warning(f"Unknown device type: {device_type}")
+            continue
 
-    Logger.info(f"Validated {full_gpu_count} full GPU(s)")
-    Logger.info(f"Validated {partition_count} partition(s)")
+        shape = dra_util.classify_device(device)
+        shape_counts[shape] += 1
+        validators[shape](
+            device,
+            environment,
+            series_by_node.get(device.get("node_name")),
+            dra_driver_version,
+        )
+
+    for shape, count in shape_counts.items():
+        Logger.info(f"Validated {count} device(s) of shape '{shape}'")
 
     # At least one device should be validated
     K8Helper.triage(
         environment,
-        (full_gpu_count + partition_count) > 0,
+        sum(shape_counts.values()) > 0,
         "No valid AMD GPU devices found",
     )
 
@@ -259,7 +270,9 @@ def test_dra_gpu_count_matches_hardware(
     Validates:
         - DRA advertised GPU count matches hardware detected count
         - Count check performed per-node (all GPU nodes validated)
-        - Only "amdgpu" type devices counted (partitions excluded)
+        - With AutoPartition off, only "amdgpu" type devices counted (partitions excluded)
+        - With AutoPartition on, compares the distinct physical GPUs the advertised
+          devices belong to
         - Reports specific node if mismatch found
 
     Fixtures:
@@ -308,6 +321,32 @@ def test_dra_gpu_count_matches_hardware(
         Logger.info(f"  Hardware: {hw_gpu_count} GPU(s), {hw_partition_count} partition(s)")
         Logger.info(f"  DRA advertised: {dra_full_gpu_count} full GPU(s), {dra_partition_count} partition(s)")
 
+        auto_partition_devices = [
+            device
+            for device in dra_devices
+            if dra_util.classify_device(device) == dra_util.DEVICE_SHAPE_AUTO_PARTITION
+        ]
+
+        if auto_partition_devices:
+            # One device is advertised per layout a GPU could take, so the devices are
+            # counted back to the physical GPUs they belong to
+            advertised_gpus = {
+                dra_util.get_device_pci_address(device) for device in dra_devices
+            }
+            advertised_gpus.discard("")
+
+            Logger.info(
+                f"  AutoPartition is on: {len(dra_devices)} advertised device(s) across "
+                f"{len(advertised_gpus)} physical GPU(s)"
+            )
+
+            if hw_gpu_count != len(advertised_gpus):
+                mismatches.append(
+                    f"{node_name}: AutoPartition on - HW={hw_gpu_count} GPU(s), devices "
+                    f"advertised across {len(advertised_gpus)} physical GPU(s)"
+                )
+            continue
+
         # Validation logic:
         # If no partitions detected in hardware, DRA should report full GPUs
         # If partitions detected, DRA reports all as partitions (including full GPU renderD)
@@ -333,7 +372,7 @@ def test_dra_gpu_count_matches_hardware(
         Logger.info("✓ All nodes: DRA device count matches hardware detection")
 
 
-def test_dra_devices_match_hardware(dra_driver_install, environment, gpu_hardware_info):
+def test_dra_devices_match_hardware(dra_driver_install, environment, gpu_hardware_info, images):
     """Test that DRA advertised GPU attributes match hardware per PCI address.
 
     This is the most comprehensive validation test. It performs deep attribute
@@ -341,11 +380,14 @@ def test_dra_devices_match_hardware(dra_driver_install, environment, gpu_hardwar
     key. This provides precise debugging - identifies exactly which GPU and
     which attribute has mismatched data.
 
-    Validates (per GPU, correlated by resource.kubernetes.io/pciBusID):
+    Validates (per GPU, correlated by PCI address):
         - pciBusID: DRA matches hardware PCI address (normalized to long format)
         - deviceID: DRA matches hardware PCI device ID
         - productName: DRA matches hardware product name
         - driverVersion: DRA matches hardware driver version
+        - driverVersionFull: DRA matches the node's full amdgpu version
+        - numaNode and resource.kubernetes.io/numaNode: both match the node's numa_node
+        - memory capacity (whole GPUs only): matches the node's VRAM size
         - Partition attributes (if GPU is partitioned):
             * partitionProfile: Matches compute_memory partition format
 
@@ -384,6 +426,12 @@ def test_dra_devices_match_hardware(dra_driver_install, environment, gpu_hardwar
     global Logger
 
     all_mismatches = []
+    dra_driver_version = dra_util.get_dra_driver_version(images)
+    # The list form needs the gate in kube-apiserver and kube-scheduler, which a test cannot
+    # set. When it is on the driver's gate decides which form is published, so both are valid
+    list_form_allowed, _, _ = dra_util.check_feature_gate_enabled(
+        ["kube-apiserver", "kube-scheduler"], "DRAListTypeAttributes"
+    )
 
     for node_name, hw_data in gpu_hardware_info.items():
         Logger.info(f"Validating GPU attributes for node: {node_name}")
@@ -412,10 +460,9 @@ def test_dra_devices_match_hardware(dra_driver_install, environment, gpu_hardwar
         dra_devices = dra_util.get_amd_gpu_devices_from_slices(node_name=node_name)
 
         # Build DRA device map by PCI address (can have full GPU + partitions on same PCI)
-        # Per upstream docs, attribute is "resource.kubernetes.io/pciBusID"
         dra_devices_by_pci = {}
         for device in dra_devices:
-            pci_addr = device["attributes"].get("resource.kubernetes.io/pciBusID", "")
+            pci_addr = dra_util.get_device_pci_address(device)
             if pci_addr:
                 if pci_addr not in dra_devices_by_pci:
                     dra_devices_by_pci[pci_addr] = []
@@ -498,6 +545,37 @@ def test_dra_devices_match_hardware(dra_driver_install, environment, gpu_hardwar
             )
             if error_msg:
                 all_mismatches.append(error_msg)
+
+            for device in dra_devices_for_pci:
+                whole_gpu = (
+                    dra_util.classify_device(device)
+                    == dra_util.DEVICE_SHAPE_FULL_GPU
+                )
+                # A partition has its own NUMA node and its own share of the VRAM,
+                # so only a whole GPU is compared against the GPU's hardware values
+                dra_util.validate_numa_attributes(
+                    device["name"],
+                    device["attributes"],
+                    hw_gpu.get("numa_node"),
+                    environment,
+                    compare_value=whole_gpu,
+                    dra_driver_version=dra_driver_version,
+                    list_form_allowed=list_form_allowed,
+                )
+                dra_util.validate_driver_version_attributes(
+                    device["name"],
+                    device["attributes"],
+                    hw_gpu.get("driverVersion"),
+                    environment,
+                    dra_driver_version,
+                )
+                if whole_gpu:
+                    dra_util.validate_memory_matches_vram(
+                        device["name"],
+                        device["capacity"],
+                        hw_gpu.get("mem_info_vram_total"),
+                        environment,
+                    )
 
         if not missing_in_dra and not all_mismatches:
             Logger.info(f"  ✓ All {len(hw_pci_addrs)} GPUs validated successfully")
@@ -615,7 +693,7 @@ def test_dra_partition_profile_requires_driver_binding(
         dra_devices = dra_util.get_amd_gpu_devices_from_slices(node_name=node_name)
         dra_devices_by_pci = {}
         for device in dra_devices:
-            pci = device["attributes"].get("resource.kubernetes.io/pciBusID", "")
+            pci = dra_util.get_device_pci_address(device)
             if pci:
                 dra_devices_by_pci.setdefault(pci, []).append(device)
 
@@ -689,3 +767,323 @@ def test_dra_partition_profile_requires_driver_binding(
     Logger.info(
         "✓ All nodes: partitionProfile correctly reflects driver binding state"
     )
+
+
+def test_dra_device_publish_order_survives_restart(
+    dra_driver_install,
+    dra_driver_namespace,
+    dra_driver_release_name,
+    gpu_cluster,
+    environment,
+    request,
+):
+    """Test that devices keep their published order across plugin restarts.
+
+    Devices are published sorted by name. The scheduler walks the published list in
+    order and the driver republishes it on every restart, so an order that shifted
+    while the scheduler held an earlier copy could misallocate. The restarts run with
+    claims held live, which is where the driver rebuilds its checkpointed state.
+
+    Validates:
+        - The first read is already sorted by name
+        - Every read after a restart matches the first, in order
+        - Running Pods are undisturbed: same devices, claims allocated and reserved
+
+    Fixtures:
+        dra_driver_install: Ensures DRA driver is installed and running
+        dra_driver_release_name: Helm release name, used to find the plugin DaemonSet
+        gpu_cluster: Testbed node list, the source of which nodes carry GPUs
+
+    kubectl equivalents:
+        kubectl get resourceslices -o yaml
+        kubectl delete pod <kubelet-plugin-pod> -n <namespace>
+        kubectl get resourceclaim <name> -n <namespace> -o yaml
+
+    Expected outcome:
+        Publish order is identical across restarts while allocations are held
+    """
+    global Logger
+
+    daemonset_name = f"{dra_driver_release_name}-k8s-gpu-dra-driver-kubeletplugin"
+
+    # From the testbed, not the feature labels: no node labeller runs with an inbox driver
+    gpu_host_names = {
+        node.host_name for node in gpu_cluster.cluster_nodes if node.is_gpu_node()
+    }
+    ret_code, cluster_nodes = k8_util.k8_get_nodes()
+    K8Helper.triage(
+        environment, ret_code == 0 and bool(cluster_nodes), "Failed to read cluster nodes"
+    )
+    gpu_nodes = [
+        node
+        for node in cluster_nodes
+        if node["metadata"]["name"] in gpu_host_names
+        and any(
+            condition.get("type") == "Ready" and condition.get("status") == "True"
+            for condition in node.get("status", {}).get("conditions", [])
+        )
+    ]
+    K8Helper.triage(
+        environment,
+        bool(gpu_nodes),
+        f"None of the testbed's GPU nodes {sorted(gpu_host_names)} are in the cluster "
+        f"and Ready",
+    )
+
+    def published_names(node_name):
+        return [
+            device.get("name")
+            for device in dra_util.get_amd_gpu_devices_from_slices(node_name=node_name)
+        ]
+
+    target_node, target_hostname, first_read = None, None, []
+    for node in gpu_nodes:
+        names = published_names(node["metadata"]["name"])
+        if len(names) >= 2:
+            target_node = node["metadata"]["name"]
+            target_hostname = k8_util.k8_get_node_hostname(node)
+            first_read = names
+            break
+
+    if not target_node:
+        pytest.skip("No node advertises two devices")
+
+    Logger.info(f"Node {target_node} publishes {first_read}")
+    K8Helper.triage(
+        environment,
+        first_read == sorted(first_read),
+        f"Node {target_node} publishes {first_read}, expected sorted by name",
+    )
+
+    claim_names = ["publish-order-claim-a", "publish-order-claim-b"]
+    pod_names = ["publish-order-pod-a", "publish-order-pod-b"]
+    # Remove leftovers from a run killed before its finalizers
+    dra_util.cleanup_pods_and_claims(
+        dra_driver_namespace, pod_names=pod_names, claim_names=claim_names
+    )
+    request.addfinalizer(
+        lambda: dra_util.cleanup_pods_and_claims(
+            dra_driver_namespace, pod_names=pod_names, claim_names=claim_names
+        )
+    )
+
+    for claim_name, pod_name in zip(claim_names, pod_names):
+        ret_code, _, ret_stderr = dra_util.create_resource_claim(
+            claim_name, dra_driver_namespace, dra_util.DEVICE_CLASS_NAME
+        )
+        K8Helper.triage(
+            environment, ret_code == 0, f"Failed to create {claim_name}: {ret_stderr}"
+        )
+        ret_code, _, ret_stderr = dra_util.create_pod_with_resource_claim(
+            pod_name,
+            dra_driver_namespace,
+            claim_name,
+            image=dra_util.TEST_POD_IMAGE,
+            node_selector={"kubernetes.io/hostname": target_hostname},
+        )
+        K8Helper.triage(
+            environment, ret_code == 0, f"Failed to create {pod_name}: {ret_stderr}"
+        )
+
+    pod_infos = [common.PodInfo(name, 1, 1) for name in pod_names]
+    failed_pods = k8_util.k8_check_pod_running(dra_driver_namespace, pod_infos)
+    K8Helper.triage(
+        environment,
+        not failed_pods,
+        f"Pods did not reach Running on {target_node} - {failed_pods}",
+    )
+
+    held_devices = {
+        claim_name: dra_util.get_allocated_devices(
+            dra_util.get_resource_claim(claim_name, dra_driver_namespace)
+        )
+        for claim_name in claim_names
+    }
+    for claim_name, devices in held_devices.items():
+        K8Helper.triage(
+            environment,
+            len(devices) == 1,
+            f"{claim_name} holds {sorted(devices)}, expected one device",
+        )
+    Logger.info(f"Live allocations on {target_node}: {held_devices}")
+
+    def check_claims_still_held(restart):
+        for claim_name in claim_names:
+            claim = dra_util.get_resource_claim(claim_name, dra_driver_namespace) or {}
+            allocated = dra_util.get_allocated_devices(claim)
+            K8Helper.triage(
+                environment,
+                allocated == held_devices[claim_name],
+                f"Restart {restart}: {claim_name} holds {sorted(allocated)}, "
+                f"expected {sorted(held_devices[claim_name])}",
+            )
+            K8Helper.triage(
+                environment,
+                bool(claim.get("status", {}).get("reservedFor")),
+                f"Restart {restart}: {claim_name} is no longer reserved for a Pod",
+            )
+
+    def plugin_pod_on_node():
+        live = dra_util.get_live_dra_driver_pods(
+            dra_driver_namespace, pod_name_pattern=daemonset_name, node_name=target_node
+        )
+        return live[0] if live else None
+
+    for restart in (1, 2):
+        old_pod = plugin_pod_on_node()
+        K8Helper.triage(
+            environment,
+            old_pod is not None,
+            f"Failed to get the kubelet-plugin Pod on {target_node}",
+        )
+        old_uid = old_pod["metadata"]["uid"]
+        old_name = old_pod["metadata"]["name"]
+
+        Logger.info(f"Restart {restart}: deleting {old_name} on {target_node}")
+        ret_code, _, ret_stderr = k8_util.k8_delete_pod(old_name, dra_driver_namespace)
+        K8Helper.triage(
+            environment, ret_code == 0, f"Failed to delete {old_name}: {ret_stderr}"
+        )
+
+        def plugin_replaced(deleted_uid=old_uid):
+            pod = plugin_pod_on_node()
+            if pod is None:
+                return False, "no kubelet-plugin Pod on the node yet"
+            if pod["metadata"]["uid"] == deleted_uid:
+                return False, f"{pod['metadata']['name']} is still the deleted Pod"
+            statuses = pod.get("status", {}).get("container_statuses") or []
+            ready = bool(statuses) and all(status.get("ready") for status in statuses)
+            return ready, f"{pod['metadata']['name']} ready={ready}"
+
+        replaced, detail = dra_util.wait_until(
+            plugin_replaced, f"kubelet-plugin Pod replaced on {target_node}"
+        )
+        K8Helper.triage(
+            environment,
+            replaced,
+            f"Restart {restart}: the kubelet-plugin Pod on {target_node} was not "
+            f"replaced and ready - {detail}",
+        )
+
+        republished, detail = dra_util.wait_for_dra_driver_rollout(
+            daemonset_name, dra_driver_namespace, [target_node]
+        )
+        K8Helper.triage(
+            environment,
+            republished,
+            f"Restart {restart}: DRA driver rollout or device publishing incomplete "
+            f"on {target_node}: {detail}",
+        )
+
+        after_restart = published_names(target_node)
+        K8Helper.triage(
+            environment,
+            after_restart == first_read,
+            f"Restart {restart}: node {target_node} publishes {after_restart}, "
+            f"expected {first_read}",
+        )
+
+        failed_pods = k8_util.k8_check_pod_running(dra_driver_namespace, pod_infos)
+        K8Helper.triage(
+            environment,
+            not failed_pods,
+            f"Restart {restart}: Pods no longer Running - {failed_pods}",
+        )
+        check_claims_still_held(restart)
+
+    Logger.info(
+        f"✓ {target_node} kept its publish order across two restarts with claims held"
+    )
+
+
+def test_dra_numa_aligned_claim_shares_numa_node(
+    dra_driver_install, dra_driver_namespace, gpu_cluster, environment, request
+):
+    """Test that a claim constrained to one NUMA node still allocates and keeps its devices together.
+
+    The documented NUMA-aligned pattern ties a claim's devices together with
+    matchAttribute on gpu.amd.com/numaNode. The driver also publishes the standard
+    resource.kubernetes.io/numaNode, and claims written before it must keep working.
+
+    Validates:
+        - A claim for two GPUs constrained by matchAttribute gpu.amd.com/numaNode is
+          allocated and its Pod runs
+        - The two devices it was given are on the same NUMA node
+
+    Fixtures:
+        dra_driver_install: Ensures DRA driver is installed and running
+        dra_driver_namespace: Namespace the claim and Pod are created in
+        gpu_cluster: Testbed node list, the source of which nodes carry GPUs
+
+    kubectl equivalents:
+        kubectl get resourceslices -o yaml
+        kubectl get resourceclaim <name> -n <namespace> -o yaml
+
+    Expected outcome:
+        The constrained claim is allocated with both devices on one NUMA node
+    """
+    global Logger
+
+    namespace = dra_driver_namespace
+
+    target_node = None
+    for node_name in sorted(node.host_name for node in gpu_cluster.cluster_nodes if node.is_gpu_node()):
+        gpus_by_numa = {}
+        for device in dra_util.get_amd_gpu_devices_from_slices(node_name=node_name):
+            numa = device["attributes"].get("numaNode")
+            if (
+                dra_util.classify_device(device) == dra_util.DEVICE_SHAPE_FULL_GPU
+                and isinstance(numa, int)
+                and numa >= 0
+            ):
+                gpus_by_numa.setdefault(numa, []).append(device["name"])
+        if any(len(names) >= 2 for names in gpus_by_numa.values()):
+            target_node = node_name
+            break
+    if target_node is None:
+        pytest.skip("No node has two whole GPUs on one NUMA node")
+
+    claim_name, pod_name = "numa-aligned-claim", "numa-aligned-pod"
+    # Remove leftovers from a run killed before its finalizers
+    dra_util.cleanup_pods_and_claims(namespace, pod_names=[pod_name], claim_names=[claim_name])
+    request.addfinalizer(
+        lambda: dra_util.cleanup_pods_and_claims(
+            namespace, pod_names=[pod_name], claim_names=[claim_name]
+        )
+    )
+
+    ret_code, _, ret_stderr = dra_util.create_resource_claim(
+        claim_name, namespace, dra_util.DEVICE_CLASS_NAME, device_count=2,
+        match_attribute=f"{dra_util.DRIVER_NAME}/numaNode",
+    )
+    K8Helper.triage(
+        environment, ret_code == 0, f"Failed to create {claim_name}: {ret_stderr}"
+    )
+    ret_code, _, ret_stderr = dra_util.create_pod_with_resource_claim(
+        pod_name, namespace, claim_name, image=dra_util.TEST_POD_IMAGE,
+        node_selector={"kubernetes.io/hostname": target_node},
+    )
+    K8Helper.triage(
+        environment, ret_code == 0, f"Failed to create {pod_name}: {ret_stderr}"
+    )
+    failed_pods = k8_util.k8_check_pod_running(namespace, [common.PodInfo(pod_name, 1, 1)])
+    K8Helper.triage(
+        environment,
+        not failed_pods,
+        f"{pod_name} with a claim for two GPUs on one NUMA node did not reach Running "
+        f"on {target_node}, which has two such GPUs - {failed_pods}",
+    )
+
+    given = dra_util.get_allocated_devices(dra_util.get_resource_claim(claim_name, namespace))
+    published = {
+        device["name"]: device
+        for device in dra_util.get_amd_gpu_devices_from_slices(node_name=target_node)
+    }
+    numa_nodes = {published[name]["attributes"].get("numaNode") for name in given if name in published}
+    K8Helper.triage(
+        environment,
+        len(given) == 2 and given <= set(published) and len(numa_nodes) == 1 and None not in numa_nodes,
+        f"{claim_name} was given {sorted(given)} on NUMA node(s) {sorted(numa_nodes, key=str)}, "
+        f"expected two devices on one NUMA node",
+    )
+    Logger.info(f"✓ {claim_name} was given {sorted(given)}, both on NUMA node {numa_nodes.pop()}")

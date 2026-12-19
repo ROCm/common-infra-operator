@@ -732,18 +732,11 @@ def extract_partition_info(environment, amd_smi_partition_json):
         AssertionError: If JSON parsing fails.
     """
     try:
-        amd_smi_partition_info = json.loads(amd_smi_partition_json.replace("'", "\""))
-    except Exception as je:
+        return amdgpu_util.parse_amd_smi_partitions(amd_smi_partition_json)
+    except ValueError as je:
         Logger.error(f"Failed to parse amd_smi_partition JSON document, error : {je}")
         Logger.debug(f"JSON : {amd_smi_partition_json}")
         K8Helper.triage(environment, False, f"Failed to parse amd-smi-partition JSON")
-
-    current_partitions = amd_smi_partition_info.get("current_partition", [])
-    main_gpu_entries = [item for item in current_partitions if item["memory"] != "N/A" and item["accelerator_type"] != "N/A"]
-    partition_status = {}
-    for entry in main_gpu_entries:
-        partition_status[entry["gpu_id"]] = f"{entry['accelerator_type']}_{entry['memory']}"
-    return partition_status
 
 # Dead code - parse_amd_smi_json() is not called anywhere in the test suite
 # Removing to avoid confusion. If needed in the future, the validation logic

@@ -25,6 +25,7 @@ from lib import common
 import lib.helm_util as helm_util
 import lib.k8_util as k8_util
 import lib.dra_util as dra_util
+import lib.spec_util as spec_util
 from lib.util import K8Helper
 
 Logger = logging.getLogger("k8.dra-driver.conftest")
@@ -80,6 +81,12 @@ def pytest_collection_modifyitems(session, config, items):
 @pytest.fixture(scope="session")
 def images(all_images):
     return all_images.get('gpu-operator', {})
+
+
+@pytest.fixture(scope="module", autouse=True)
+def dra_pod_images(images):
+    """Take the DRA test Pod images from the image manifest before any test Pod is made"""
+    dra_util.use_manifest_pod_images(images)
 
 
 @pytest.fixture(scope="session")
@@ -153,7 +160,7 @@ def dra_api_version(environment):
             Logger.info("Verifying DynamicResourceAllocation feature gate is enabled...")
             components = ["kube-apiserver", "kube-scheduler", "kube-controller-manager"]
             all_enabled, status, gate_error = dra_util.check_feature_gate_enabled(
-                components
+                components, "DynamicResourceAllocation"
             )
 
             if not all_enabled:
@@ -224,6 +231,13 @@ def init_dra_testbed(
                     gpu_cluster, dra_driver_release_name, dra_driver_namespace
                 )
 
+        # In deviceconfig mode, clean up any stale DeviceConfig CRs left by a
+        # previous killed run before the gpu-operator is uninstalled.
+        driver_mode = environment.amdgpu_driver_spec.get("driver-deployment", "inbox")
+        if driver_mode == "deviceconfig":
+            Logger.info("deviceconfig mode: force-deleting any stale DeviceConfig CRs")
+            k8_util.k8_force_delete_all_deviceconfigs(environment.gpu_operator_namespace)
+
         # Clean up any remaining ResourceClaims
         dra_util.cleanup_resource_claims(dra_driver_namespace)
 
@@ -261,8 +275,99 @@ def init_dra_testbed(
 
 
 @pytest.fixture(scope="module")
+def amdgpu_driver_managed(
+    request,
+    gpu_cluster,
+    all_images,
+    environment,
+    dra_api_version,
+):
+    """Manage the amdgpu kernel module for the test module.
+
+    - inbox mode: no-op — the driver was pre-loaded on nodes by ansible.
+    - deviceconfig mode: install gpu-operator and create a DeviceConfig CR with
+      driver.enable=True so KMM loads the amdgpu module.  draDriver.enable is
+      kept False — the DRA driver is always deployed as the standalone helm chart.
+
+    Teardown (deviceconfig only): delete the DeviceConfig CRs created here.
+    gpu-operator uninstall is handled by init_testbed in k8/conftest.py.
+    """
+    global Logger
+
+    driver_mode = environment.amdgpu_driver_spec.get("driver-deployment", "inbox")
+
+    if driver_mode == "inbox":
+        Logger.info("amdgpu_driver_managed: inbox mode — no gpu-operator install required")
+        yield None
+        return
+
+    # deviceconfig mode: bring in gpu-operator (module-scoped fixture from k8/conftest.py)
+    Logger.info("amdgpu_driver_managed: deviceconfig mode — installing gpu-operator + DeviceConfig")
+    request.getfixturevalue("gpu_operator_install")
+
+    images = all_images.get("gpu-operator", {})
+
+    # Clean up any pre-existing DeviceConfigs before creating ours
+    devcfg_map = k8_util.k8_get_deviceconfigs_info(environment.gpu_operator_namespace)
+    for devcfg_name in devcfg_map:
+        ret_code, _, ret_stderr = k8_util.k8_delete_deviceconfig_cr(
+            environment.gpu_operator_namespace, devcfg_name
+        )
+        if ret_code != 0:
+            Logger.error(f"Failed to delete pre-existing DeviceConfig {devcfg_name}: {ret_stderr}")
+    if devcfg_map:
+        time.sleep(10)
+
+    ret_code, gpu_nodes = k8_util.k8_get_gpu_nodes()
+    K8Helper.triage(environment, ret_code == 0, "Error getting gpu nodes from k8 cluster")
+    K8Helper.triage(environment, len(gpu_nodes) > 0, "No AMD GPU nodes found in cluster")
+
+    # DeviceConfig: only enable the amdgpu kernel driver via KMM.
+    # draDriver.enable is False — the DRA driver is the standalone helm chart.
+    test_config = {
+        "metadata.namespace": environment.gpu_operator_namespace,
+        "driver.enable": True,
+        "devicePlugin.enableDevicePlugin": False,
+        "draDriver.enable": False,
+        "metricsExporter.enable": False,
+        "testRunner.enable": False,
+    }
+    test_config.update(images)
+
+    test_cfg_map = spec_util.build_deviceconfig_cr_template(
+        test_config, gpu_nodes, "dra_helmchart_driver", environment.amdgpu_driver_spec
+    )
+    devicecfg_list = []
+    for spec_name, tcfg in test_cfg_map.items():
+        cr_spec = spec_util.generate_k8_deviceconfig_cr(environment.gpu_operator_version, tcfg)
+        ret_code, _, ret_stderr = k8_util.k8_create_deviceconfig_cr(cr_spec)
+        K8Helper.triage(
+            environment, ret_code == 0,
+            f"Failed to create DeviceConfig '{spec_name}': {ret_stderr}",
+        )
+        devicecfg_list.append(tcfg["metadata.name"])
+
+    K8Helper.check_deviceconfig_status(environment, devicecfg_list)
+
+    # Wait for KMM to build and load the amdgpu module on each GPU node
+    for devcfg in devicecfg_list:
+        K8Helper.wait_kmm_worker_completion(environment, devcfg)
+
+    K8Helper.update_node_driver_version(gpu_cluster, environment)
+    Logger.info("amdgpu_driver_managed: amdgpu driver loaded via KMM")
+
+    yield devicecfg_list
+
+    # Teardown: remove DeviceConfig CRs (gpu-operator uninstalled by init_testbed)
+    Logger.info("amdgpu_driver_managed: teardown — deleting DeviceConfig CRs")
+    for devcfg_name in devicecfg_list:
+        k8_util.k8_delete_deviceconfig_cr(environment.gpu_operator_namespace, devcfg_name)
+
+
+@pytest.fixture(scope="module")
 def dra_driver_install(
-    gpu_cluster, dra_driver_release_name, dra_driver_namespace, images, environment, dra_api_version
+    gpu_cluster, dra_driver_release_name, dra_driver_namespace, images, environment,
+    dra_api_version, amdgpu_driver_managed,
 ):
     """Install DRA driver using Helm chart"""
     global Logger
@@ -376,6 +481,14 @@ def dra_driver_install(
     else:
         Logger.info(f"  Using default values (no custom values.yaml)")
 
+    # In deviceconfig mode the amdgpu module is KMM-managed, so the DRA driver
+    # must use KMM to reload it rather than plain modprobe.
+    extra_values = {}
+    driver_mode = environment.amdgpu_driver_spec.get("driver-deployment", "inbox")
+    if driver_mode == "deviceconfig":
+        Logger.info("deviceconfig mode: setting kubeletPlugin.kmmDriverEnabled=true")
+        extra_values["kubeletPlugin.kmmDriverEnabled"] = "true"
+
     Logger.info(f"Installing DRA driver helm chart from: {dra_chart}")
     ret_code, ret_stdout, ret_stderr = helm_util.helm_install(
         gpu_cluster,
@@ -384,6 +497,7 @@ def dra_driver_install(
         dra_chart,
         dra_version,
         values_yaml,
+        **extra_values,
     )
 
     if ret_code != 0:
@@ -417,6 +531,12 @@ def dra_driver_install(
         environment, not failed_pods, f"DRA driver pods are not ready - {failed_pods}"
     )
 
+    K8Helper.capture_rocm_version(
+        dra_driver_namespace,
+        "dra-driver",
+        [("draDriver.image", "plugin")],
+    )
+
     yield dra_version
 
     # NOTE: Cleanup is intentionally NOT done here to allow manual inspection
@@ -425,6 +545,67 @@ def dra_driver_install(
     # 2. test_dra_driver_uninstall test (when explicitly run)
     Logger.info("DRA driver installation fixture complete (no auto-cleanup)")
     return
+
+
+@pytest.fixture(scope="session")
+def dra_driver_base_values(environment):
+    """Baseline helm values that must be preserved on every DRA driver install/upgrade.
+
+    In deviceconfig mode kubeletPlugin.kmmDriverEnabled=true must survive helm
+    --reset-values upgrades (e.g. autopartition, dra_driver_values teardown) so that
+    the DRA driver continues to use KMM for module reload while the amdgpu module is
+    KMM-managed.  In inbox mode no extra values are needed.
+    """
+    driver_mode = environment.amdgpu_driver_spec.get("driver-deployment", "inbox")
+    if driver_mode == "deviceconfig":
+        return {"kubeletPlugin.kmmDriverEnabled": "true"}
+    return {}
+
+
+@pytest.fixture(scope="function")
+def dra_driver_values(
+    gpu_cluster,
+    dra_driver_release_name,
+    dra_driver_namespace,
+    images,
+    environment,
+    dra_driver_install,
+    dra_driver_base_values,
+):
+    """Apply Helm values to the installed DRA driver, restoring the defaults afterwards
+
+    Usage:
+        def test_example(dra_driver_values):
+            dra_driver_values({"deviceClass.extendedResourceName": "example.com/gpu"})
+
+    Each call upgrades the release and waits for the plugin pods to be ready again. Helm
+    takes the chart defaults plus what is given, so upgrading once more with nothing set
+    restores the install. That happens on teardown whether the test passed or failed.
+
+    Base values (e.g. kubeletPlugin.kmmDriverEnabled in deviceconfig mode) are always
+    merged in so they survive --reset-values upgrades.
+    """
+    values_applied = False
+
+    def _upgrade_release(values):
+        # Always merge base values so mode-specific settings survive --reset-values
+        merged = {**dra_driver_base_values, **values}
+        ready, detail = dra_util.upgrade_dra_driver_release(
+            gpu_cluster, environment, images, dra_driver_release_name, dra_driver_namespace, merged
+        )
+        K8Helper.triage(
+            environment, ready, f"Failed to upgrade the DRA driver helm chart: {detail}"
+        )
+
+    def _apply_values(values):
+        nonlocal values_applied
+        values_applied = True
+        _upgrade_release(values)
+
+    yield _apply_values
+
+    if values_applied:
+        _upgrade_release({})
 
 
 def pytest_configure(config):

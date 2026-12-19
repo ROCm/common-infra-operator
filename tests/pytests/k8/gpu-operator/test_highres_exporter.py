@@ -418,7 +418,11 @@ def test_highres_fast_tier_metrics_present(gpu_cluster, highres_config, environm
                 samples.append(resp)
             obs = metric_util.parse_metric_data(resp)
             obs_lower = {k.lower() for k in obs.keys()}
-            missing = [m for m in fast_metrics if m["name"].lower().split(":")[0] not in obs_lower]
+            missing = [
+                m for m in fast_metrics
+                if not metric_util.get_metric_skip(m["name"], gpu_series, "presence")[0]
+                and m["name"].lower().split(":")[0] not in obs_lower
+            ]
             if missing:
                 missing_per_scrape.append((scrape_idx, missing))
             if scrape_idx < num_scrapes - 1:
@@ -504,7 +508,11 @@ def test_highres_slow_tier_metrics_present(gpu_cluster, highres_config, environm
         obs = metric_util.parse_metric_data(resp)
         obs_lower = {k.lower() for k in obs.keys()}
 
-        missing = [m for m in slow_metrics if m["name"].lower().split(":")[0] not in obs_lower]
+        missing = [
+            m for m in slow_metrics
+            if not metric_util.get_metric_skip(m["name"], gpu_series, "presence")[0]
+            and m["name"].lower().split(":")[0] not in obs_lower
+        ]
         K8Helper.triage(environment, len(missing) == 0,
                         f"TC-3: slow-tier metrics missing on {node_ip}: {missing}")
 
@@ -766,7 +774,11 @@ def test_highres_toggle_enable_disable(request, gpu_cluster, highres_config, env
 
         fast_metrics = metric_util.get_highres_metrics_by_tier("fast", gpu_series)
         obs_lower = {k.lower() for k in obs.keys()}
-        missing = [m for m in fast_metrics if m["name"].lower().split(":")[0] not in obs_lower]
+        missing = [
+            m for m in fast_metrics
+            if not metric_util.get_metric_skip(m["name"], gpu_series, "presence")[0]
+            and m["name"].lower().split(":")[0] not in obs_lower
+        ]
         K8Helper.triage(environment, len(missing) == 0,
                         f"TC-6: fast-tier metrics missing after re-enable on {node_ip}: {missing}")
 
@@ -1129,13 +1141,17 @@ def _get_accuracy_metrics():
     """Return list of (metric_name, amd_smi_path, tolerance) for parametrize.
 
     Only metrics with highres-tier fast/slow, a usable amd-smi path (no index
-    patterns), and skip-validation != yes are included.
+    patterns), and no top-level skip.accuracy are included.
+    Per-GPU accuracy skips (e.g. GPU_CLOCK:SYSTEM on MI300A) are handled
+    inside the test body via get_metric_skip(metric, gpu_series, "accuracy").
     """
     result = []
     fast = metric_util.get_highres_metrics_by_tier("fast")
     slow = metric_util.get_highres_metrics_by_tier("slow")
     for m in fast + slow:
-        if m.get("skip-validation") == "yes":
+        # Skip if top-level accuracy skip applies to all GPUs (typed),
+        # or legacy skip-validation: yes (not yet migrated entries)
+        if m.get("skip", {}).get("accuracy") or m.get("skip-validation") == "yes":
             continue
         for support in m.get("gpu-support", []):
             path = support.get("amd-smi", "")

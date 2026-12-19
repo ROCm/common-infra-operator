@@ -165,10 +165,20 @@ def test_dra_migration(deviceconfig_install, gpu_cluster, environment, dra_api_v
     )
     debug_on_failure(environment, not failed_pods, f"[Step 1] DP pods not running: {failed_pods}")
 
+    # Kubelet registers the plugin's capacity asynchronously after the Pod starts
     for node_name in node_names:
-        capacity, _ = k8_util.k8_get_node_gpu_capacity(node_name)
+        capacity = None
+
+        def gpu_registered():
+            nonlocal capacity
+            capacity, _ = k8_util.k8_get_node_gpu_capacity(node_name)
+            return capacity is not None and capacity > 0, f"capacity={capacity}"
+
+        dra_util.wait_until(
+            gpu_registered, f"amd.com/gpu registered on {node_name}", timeout=90, interval=5
+        )
         debug_on_failure(
-            environment, capacity > 0,
+            environment, capacity is not None and capacity > 0,
             f"[Step 1] Node '{node_name}': amd.com/gpu capacity={capacity}, expected >0",
         )
     Logger.info(f"[Step 1] Device plugin running, amd.com/gpu capacity confirmed on {gpu_node_count} node(s)")
@@ -316,11 +326,15 @@ def test_dra_migration(deviceconfig_install, gpu_cluster, environment, dra_api_v
     # Wait for kubelet to reflect capacity restoration — asynchronous after pod startup
     for node_name in node_names:
         capacity = None
-        for _ in range(18):  # up to 90s (18 × 5s)
+
+        def gpu_registered():
+            nonlocal capacity
             capacity, _ = k8_util.k8_get_node_gpu_capacity(node_name)
-            if capacity is not None and capacity > 0:
-                break
-            time.sleep(5)
+            return capacity is not None and capacity > 0, f"capacity={capacity}"
+
+        dra_util.wait_until(
+            gpu_registered, f"amd.com/gpu registered on {node_name}", timeout=90, interval=5
+        )
         debug_on_failure(
             environment, capacity is not None and capacity > 0,
             f"[Step 9] Node '{node_name}': amd.com/gpu capacity={capacity} after DP re-enabled, expected >0",

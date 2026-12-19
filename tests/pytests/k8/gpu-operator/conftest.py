@@ -69,6 +69,12 @@ def images(all_images):
     return all_images.get('gpu-operator', {})
 
 
+@pytest.fixture(scope="module", autouse=True)
+def dra_pod_images(images):
+    """Take the DRA test Pod images from the image manifest before any test Pod is made"""
+    dra_util.use_manifest_pod_images(images)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def setup_techsupport_args(request, gpu_operator_release_name, environment):
     if environment.tech_support_tool:

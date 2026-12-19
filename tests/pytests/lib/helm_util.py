@@ -191,7 +191,7 @@ def helm_install(k8_cluster : common.k8_cluster, release_name : str, namespace :
     return cmd_resp.returncode, cmd_resp.stdout, cmd_resp.stderr
 
 @log_arguments
-def helm_upgrade(k8_cluster : common.k8_cluster, release_name : str, namespace : str, helm_chart_path : str, version : str, values_yaml : str, **kwargs) -> (int, str, str):
+def helm_upgrade(k8_cluster : common.k8_cluster, release_name : str, namespace : str, helm_chart_path : str, version : str, values_yaml : str, reset_values : bool = False, **kwargs) -> (int, str, str):
     """
     API to upgrade helm-chart
 
@@ -208,6 +208,7 @@ def helm_upgrade(k8_cluster : common.k8_cluster, release_name : str, namespace :
     helm_chart_path : path to helm chart (file or repo path)
     version : version of the helm-chart to upgrade to
     values_yaml : values.yaml file
+    reset_values : discard the previous release's values and use the chart defaults plus those given
 
     Returns:
     ret_code   : Return code for command execution. 0 for success else failure
@@ -219,6 +220,9 @@ def helm_upgrade(k8_cluster : common.k8_cluster, release_name : str, namespace :
     cmd.extend(["-n", f"{namespace}"])
     if version:
         cmd.extend([f"--version={version}"])
+
+    if reset_values:
+        cmd.append("--reset-values")
 
     for key, value in kwargs.items():
         cmd.extend(["--set", f"{key}={value}"])
@@ -461,9 +465,11 @@ def helm_get_values(k8_cluster: common.k8_cluster, release_name: str, namespace:
 
 @log_arguments
 def helm_template(k8_cluster: common.k8_cluster, release_name: str, chart_path: str,
-                  namespace: str, set_values: dict = None) -> (int, str, str):
+                  namespace: str, set_values: dict = None, version: str = None) -> (int, str, str):
     """Render chart templates locally without installing."""
     cmd = ["helm", "template", release_name, chart_path, "--namespace", namespace]
+    if version:
+        cmd.extend([f"--version={version}"])
     if set_values:
         for k, v in set_values.items():
             cmd.extend(["--set", f"{k}={v}"])

@@ -1,0 +1,62 @@
+{
+  "_comment": [
+    "The Kubernetes version and DRA driver release that each DRA feature gate and driver feature needs.",
+    "Tests skip below min_version, and the feature-gate test asserts those skips are",
+    "justified, so both read this file. Adding a gate is a new entry, not new test code.",
+    "",
+    "min_version              Kubernetes version the gate or feature first exists in, [major, minor]",
+    "verify_from              Version from which turning it on can be confirmed on a",
+    "                         plain cluster, when later than min_version",
+    "k8s_gate                 Kubernetes feature gate that must also be on, by name, or null",
+    "needs_partitionable_gpu  Whether the effect is invisible on hardware that cannot partition",
+    "probe                    How to confirm the gate is actually on",
+    "driver_features          Attributes and chart settings that older DRA driver releases do not have",
+    "min_driver_version       First DRA driver release that has the gate, attribute or chart setting"
+  ],
+  "gates": {
+    "AutoPartition": {
+      "min_version": [1, 36],
+      "min_driver_version": "v1.1.0",
+      "verify_from": [1, 36],
+      "k8s_gate": null,
+      "needs_partitionable_gpu": true,
+      "probe": "A published device carries a computePartition attribute",
+      "note": "Minimum not yet confirmed against the driver"
+    },
+    "DeviceMetadata": {
+      "min_version": [1, 36],
+      "min_driver_version": "v1.1.0",
+      "verify_from": [1, 37],
+      "k8s_gate": null,
+      "needs_partitionable_gpu": false,
+      "probe": "The plugin log contains 'DeviceMetadata feature gate enabled'",
+      "note": "KEP-5304: alpha 1.36, beta 1.37. Its Kubernetes gate name is unconfirmed, so 1.36 cannot be set up by a test and only 1.37 onwards is verifiable"
+    },
+    "DRAListTypeAttributes": {
+      "min_version": [1, 36],
+      "verify_from": [1, 36],
+      "k8s_gate": "DRAListTypeAttributes",
+      "needs_partitionable_gpu": false,
+      "probe": "resource.kubernetes.io/numaNode is published as a list, not a single number",
+      "note": "Kubernetes feature-gate reference: alpha 1.36, off by default. The Kubernetes gate carries the same name as the driver's and must be on in the apiserver and scheduler"
+    }
+  },
+  "driver_features": {
+    "driverVersionFull": {
+      "min_driver_version": "v1.1.0"
+    },
+    "resource.kubernetes.io/numaNode": {
+      "min_driver_version": "v1.1.0"
+    },
+    "libModulesMount": {
+      "min_driver_version": "v1.1.0"
+    },
+    "extendedResourceName": {
+      "min_version": [1, 36],
+      "min_driver_version": "v1.1.0"
+    },
+    "kmmDriverEnabled": {
+      "min_driver_version": "v1.1.0"
+    }
+  }
+}

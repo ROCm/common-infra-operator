@@ -20,6 +20,7 @@ import os
 import sys
 import pdb
 import logging
+import ast
 import json
 import lib.common
 from datetime import datetime
@@ -158,6 +159,17 @@ def get_gpu_architecture(device_id) -> str:
 
     for entry in amdgpu_feature_data['amd-gpu-devs']:
         if dev_id_str in entry.get("device-id", []):
+            return entry.get("architecture", "UNKNOWN")
+    return "UNKNOWN"
+
+def get_gpu_architecture_by_series(gpu_series: str) -> str:
+    """Lookup the architecture (CDNA3, RDNA4, ...) by series name from amdgpu-features.json."""
+    module_dir = os.path.dirname(os.path.abspath(__file__))
+    json_file = os.path.join(module_dir, "files", "amdgpu-features.json")
+    with open(json_file, "r") as fp:
+        data = json.load(fp)
+    for entry in data['amd-gpu-devs']:
+        if entry.get("series") == gpu_series:
             return entry.get("architecture", "UNKNOWN")
     return "UNKNOWN"
 
@@ -431,3 +443,54 @@ def get_negative_partition_profiles_for_series(gpu_series: str) -> list:
     if not features.get("gpu_partitioning", False):
         return []
     return features.get("negative_partition_profiles", [])
+
+
+def parse_amd_smi_partitions(amd_smi_partition_json: str) -> dict:
+    """Parse `amd-smi partition -c --json` into {gpu_id: "<compute>_<memory>"}
+
+    Sub-partition rows carry N/A for memory or accelerator type and are left out. Run
+    in a node-wide pod this covers every GPU on the node; run in a workload pod it is
+    what that container was given.
+
+    Equivalent kubectl command:
+        amd-smi partition -c --json
+
+    Args:
+        amd_smi_partition_json: stdout of amd-smi partition -c --json
+
+    Returns:
+        dict: {gpu_id: "CPX_NPS4"}, matching the partition_profiles naming
+
+    Raises:
+        ValueError: when the output cannot be parsed
+    """
+    try:
+        try:
+            partition_info = json.loads(amd_smi_partition_json)
+        except ValueError:
+            # Some amd-smi builds print a Python dict with single quotes
+            try:
+                partition_info = ast.literal_eval(amd_smi_partition_json)
+            except (ValueError, SyntaxError):
+                # Last resort, what this parser accepted before: single quotes around
+                # JSON values. Tried last so it cannot corrupt output that parses above
+                partition_info = json.loads(amd_smi_partition_json.replace("'", '"'))
+    except Exception as e:
+        raise ValueError(f"amd-smi partition output could not be parsed: {e}")
+    if not isinstance(partition_info, dict):
+        raise ValueError(
+            f"amd-smi partition output is a {type(partition_info).__name__}, expected an object"
+        )
+
+    partitions = {}
+    for entry in partition_info.get("current_partition", []):
+        if not isinstance(entry, dict):
+            raise ValueError(f"amd-smi partition entry is not an object: {entry}")
+        memory = entry.get("memory")
+        compute = entry.get("accelerator_type")
+        if memory in (None, "N/A") or compute in (None, "N/A"):
+            continue
+        if "gpu_id" not in entry:
+            raise ValueError(f"amd-smi partition entry has no gpu_id: {entry}")
+        partitions[entry["gpu_id"]] = f"{compute}_{memory}"
+    return partitions

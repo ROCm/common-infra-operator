@@ -38,6 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from kubernetes import client as k8s_client
 from kubernetes.client.exceptions import ApiException
 from kubernetes.stream import stream
+from lib.k8_util import run_command_on_node
 
 LOG = logging.getLogger(__name__)
 
@@ -608,22 +609,18 @@ def compare_nicctl_outputs(
     pod_name: str,
     container_name: str,
     pf_node: str,
+    k8_cluster,
     namespace: str = "default",
     skip_card_commands: bool = False,
     skip_lif_commands: bool = False,
     output_file: Optional[str] = None,
     commands: Optional[List[str]] = None,
-    run_host_cmd_fn=None,
 ) -> Dict[str, Any]:
-    """Compare nicctl outputs between PF-node (via *run_host_cmd_fn*) and container.
+    """Compare nicctl outputs between PF-node (via debug pod) and container.
 
-    Args:
-        run_host_cmd_fn: callable(v1, node_name, cmd, namespace) -> dict with
-            stdout/stderr/returncode.  Callers should pass
-            ``lib.k8_util.run_command_on_node`` or equivalent.
-            When None, host-side commands are skipped.
+    Uses run_command_on_node to execute nicctl on the host and compares output
+    with the same command run inside the operator container.
     """
-    v1 = k8s_client.CoreV1Api()
     if not commands:
         raise ValueError("commands must be provided")
 
@@ -666,13 +663,12 @@ def compare_nicctl_outputs(
         cmd = cmd_info["command"]
         LOG.info("[%d/%d] Testing: %s", idx, len(expanded_commands), cmd)
 
-        # Host
-        if run_host_cmd_fn is not None:
-            host_result = run_host_cmd_fn(v1, pf_node, cmd, namespace)
-            host_stdout_cleaned = clean_command_output(host_result.get("stdout", ""), cmd)
-        else:
-            host_result = {"stdout": "", "stderr": "host cmd fn not provided", "returncode": -1}
-            host_stdout_cleaned = ""
+        # Host — run nicctl on the node via an ephemeral debug pod
+        host_exit_code, host_logs = run_command_on_node(
+            k8_cluster, pf_node, cmd.split(), skip_chroot=False
+        )
+        host_result = {"stdout": host_logs, "stderr": "", "returncode": host_exit_code}
+        host_stdout_cleaned = clean_command_output(host_result["stdout"], cmd)
 
         # Container
         container_result = run_command_in_container(namespace, pod_name, container_name, cmd)

@@ -603,7 +603,7 @@ def test_nicctl_commands_on_operator_pods(environment):
 
 # ========== Host vs Container Comparison Tests ==========
 
-def test_nicctl_comparison_metrics_exporter(environment):
+def test_nicctl_comparison_metrics_exporter(environment, gpu_cluster):
     """
     Test case to compare nicctl outputs for metrics-exporter pod on PF-node.
     Dynamically discovers the PF-node (node with amd.com/nic capacity) and
@@ -762,6 +762,7 @@ def test_nicctl_comparison_metrics_exporter(environment):
         pod_name=metrics_exporter_pod,
         container_name=actual_container,
         pf_node=pf_node,
+        k8_cluster=gpu_cluster,
         namespace=namespace,
         output_file=output_file,
         commands=COMMANDS_ME
@@ -823,7 +824,7 @@ def test_nicctl_comparison_metrics_exporter(environment):
         f"Check {output_file} for details."
     
     print("[OK] Test PASSED: All nicctl command outputs match between PF-node and container!\n")
-def test_nicctl_comparison_node_labeller(environment):
+def test_nicctl_comparison_node_labeller(environment, gpu_cluster):
     """
     Test case to compare nicctl outputs for node-labeller pod on PF-node.
     Dynamically discovers the PF-node (node with amd.com/nic capacity) and
@@ -982,6 +983,7 @@ def test_nicctl_comparison_node_labeller(environment):
         pod_name=node_labeller_pod,
         container_name=actual_container,
         pf_node=pf_node,
+        k8_cluster=gpu_cluster,
         namespace=namespace,
         output_file=output_file,
         commands=COMMANDS_NL
@@ -1043,7 +1045,7 @@ def test_nicctl_comparison_node_labeller(environment):
         f"Check {output_file} for details."
     
     print("[OK] Test PASSED: All nicctl command outputs match between PF-node and container!\n")
-def test_nicctl_comparison_device_plugin(environment):
+def test_nicctl_comparison_device_plugin(environment, gpu_cluster):
     """
     Test case to compare nicctl outputs for device-plugin pod on PF-node.
     Dynamically discovers the PF-node (node with amd.com/nic capacity) and
@@ -1201,6 +1203,7 @@ def test_nicctl_comparison_device_plugin(environment):
         pod_name=device_plugin_pod,
         container_name=actual_container,
         pf_node=pf_node,
+        k8_cluster=gpu_cluster,
         namespace=namespace,
         output_file=output_file,
         commands=COMMANDS_DP
