@@ -129,6 +129,28 @@ COMPONENT_CATALOG = {
             },
         },
     },
+    "dra": {
+        "s3_prefix": "k8s-gpu-dra-driver",
+        "versioning": "rocm",
+        "containers": {
+            "dra-driver-image": {
+                "targets": ["k8", "openshift"],
+                # created when the baseline has no such entry
+                "entry": {
+                    "key": "draDriver.image",
+                    "location": "container://<registry>/amdpsdo/k8s-gpu-dra-driver",
+                    "kind": "container",
+                    "secret": PULL_SECRET,
+                },
+            },
+        },
+        "helm_charts": {
+            "dra-driver": {
+                "filename_template": "k8s-gpu-dra-driver-helm-k8s-{tag}.tgz",
+                "targets": ["k8"],
+            },
+        },
+    },
 }
 
 VALID_TARGETS = ("k8", "openshift", "standalone", "hypervisor")

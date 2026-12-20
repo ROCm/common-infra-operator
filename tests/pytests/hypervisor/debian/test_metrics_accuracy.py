@@ -380,6 +380,9 @@ def test_vf_metric_completeness(gim_node, metrics_samples, metric_to_test, envir
         dme_version=None
     ):
         pytest.skip(f"{metric_to_test} not supported for {gpu_series}")
+    skip_pres, _ = metric_util.get_metric_skip(metric_to_test, gpu_series, "presence")
+    if skip_pres:
+        pytest.skip(f"{metric_to_test} presence check skipped on {gpu_series} (skip.presence set)")
 
     metric_metadata = metric_util.get_metric_metadata(metric_to_test)
     metric_types = metric_metadata.get('type', {})
@@ -440,6 +443,9 @@ def test_vf_metric_value_accuracy(gim_node, metrics_samples, metric_to_test, env
         dme_version=None
     ):
         pytest.skip(f"{metric_to_test} not supported for {gpu_series}")
+    skip_acc, skip_reason = metric_util.get_metric_skip(metric_to_test, gpu_series, "accuracy")
+    if skip_acc:
+        pytest.skip(f"{metric_to_test} accuracy check skipped on {gpu_series}: {skip_reason}")
 
     metric_metadata = metric_util.get_metric_metadata(metric_to_test)
     metric_types = metric_metadata.get('type', {})
@@ -587,6 +593,9 @@ def test_vf_metric_nonzero_in_samples(gim_node, metrics_samples, metric_to_test,
         dme_version=None
     ):
         pytest.skip(f"{metric_to_test} not supported for {gpu_series}")
+    skip_nz, skip_reason = metric_util.get_metric_skip(metric_to_test, gpu_series, "nonzero")
+    if skip_nz:
+        pytest.skip(f"{metric_to_test} nonzero check skipped on {gpu_series}: {skip_reason}")
 
     metric_metadata = metric_util.get_metric_metadata(metric_to_test)
     metric_types = metric_metadata.get('type', {})

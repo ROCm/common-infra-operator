@@ -105,6 +105,12 @@ images:
       version: '1.36'
       kind: container
 
+    amd-smi-pod-image:
+      key: testPods.amdSmiImage
+      location: container://<registry>/rocm/pytorch
+      version: latest
+      kind: container
+
   openshift:
     driver:
       key: driver.image
@@ -171,6 +177,12 @@ images:
       key: commonConfig.initContainerImage
       location: container://<registry>/busybox
       version: '1.36'
+      kind: container
+
+    amd-smi-pod-image:
+      key: testPods.amdSmiImage
+      location: container://<registry>/rocm/pytorch
+      version: latest
       kind: container
 
   standalone:

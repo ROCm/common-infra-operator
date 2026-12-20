@@ -510,7 +510,7 @@ def test_exporter_all_supported_metrics(request, gpu_cluster, images, environmen
                 Logger.info(f"Found {metric_to_test}")
                 return True
 
-        if metric_types.get("contingent", "no") == "yes":
+        if metric_util.is_metric_contingent(metric_to_test):
             Logger.warning(f"Missing {metric_to_test} - contingent")
             return True
 

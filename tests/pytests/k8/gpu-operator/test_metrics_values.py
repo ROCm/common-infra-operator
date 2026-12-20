@@ -260,14 +260,15 @@ def pytest_generate_tests(metafunc):
 
     # detect_cluster_gpu_info() caches its result on config — only one debug-pod
     # discovery run per collection regardless of how many test functions call here.
-    if 'metric_to_test' in metafunc.fixturenames or 'prof_metric_to_test' in metafunc.fixturenames:
-        all_series, num_gpus = cluster_util.detect_cluster_gpu_info(metafunc.config)
-        # Use first detected series (homogeneous clusters); None falls back to all metrics
-        gpu_series = all_series[0] if all_series else None
-        if gpu_series:
-            Logger.info(f"pytest_generate_tests: detected {gpu_series}, num_gpus={num_gpus} — filtering metrics")
-        else:
-            Logger.warning("pytest_generate_tests: GPU series undetectable — generating all metrics (may include skips)")
+    # detect_cluster_gpu_info is cached on metafunc.config — safe to call unconditionally.
+    # gpu_series is used by all parametrize blocks (metric_to_test, accuracy_metric_to_test,
+    # nonzero_metric_to_test, prof_metric_to_test) so detect once here for all.
+    all_series, num_gpus = cluster_util.detect_cluster_gpu_info(metafunc.config)
+    gpu_series = all_series[0] if all_series else None
+    if gpu_series:
+        Logger.info(f"pytest_generate_tests: detected {gpu_series}, num_gpus={num_gpus} — filtering metrics")
+    else:
+        Logger.warning("pytest_generate_tests: GPU series undetectable — generating all metrics (may include skips)")
 
     if 'metric_to_test' in metafunc.fixturenames:
         metrics_to_test = []
@@ -279,6 +280,39 @@ def pytest_generate_tests(metafunc):
                 continue
             metrics_to_test.append(entry['name'])
         metafunc.parametrize('metric_to_test', metrics_to_test)
+
+    if 'accuracy_metric_to_test' in metafunc.fixturenames:
+        metrics_to_test = []
+        for entry in metric_util.get_supported_metrics(
+                gpu_series=gpu_series,
+                num_gpus=num_gpus,
+                skip_profiler_metrics=True):
+            name = entry['name']
+            if entry.get('skip-validation', 'no') == 'yes':
+                continue
+            # Exclude only top-level skip.accuracy (applies to all GPUs, all conditions).
+            # Per-GPU skips (e.g. MI300A clock) and deep-sleep-sensitive (valid under load)
+            # are handled inside the test body — do NOT filter them here.
+            if entry.get('skip', {}).get('accuracy'):
+                continue
+            metrics_to_test.append(name)
+        metafunc.parametrize('accuracy_metric_to_test', metrics_to_test)
+
+    if 'nonzero_metric_to_test' in metafunc.fixturenames:
+        metrics_to_test = []
+        for entry in metric_util.get_supported_metrics(
+                gpu_series=gpu_series,
+                num_gpus=num_gpus,
+                skip_profiler_metrics=True):
+            name = entry['name']
+            if entry.get('skip-validation', 'no') == 'yes':
+                continue
+            # Exclude only top-level skip.nonzero (applies to all GPUs).
+            # Per-GPU nonzero skips are handled inside the test body.
+            if entry.get('skip', {}).get('nonzero'):
+                continue
+            metrics_to_test.append(name)
+        metafunc.parametrize('nonzero_metric_to_test', metrics_to_test)
 
     if 'prof_metric_to_test' in metafunc.fixturenames:
         metrics_to_test = []
@@ -343,7 +377,7 @@ def test_exporter_all_supported_metrics(gpu_cluster, metrics_samples, images, en
                 Logger.info(f"Found {metric_to_test} gpu-id:{gpu_id}")
                 return True
 
-        if metric_types.get("contingent", "no") == "yes":
+        if metric_util.is_metric_contingent(metric_to_test):
             Logger.warning(f"Missing {metric_to_test} gpu-id:{gpu_id} - contingent")
             return True
 
@@ -389,6 +423,15 @@ def test_exporter_all_supported_metrics(gpu_cluster, metrics_samples, images, en
                         skip_techsupport=True)
         for entry in supported_metrics:
             metric_to_test = entry['name']
+            # skip.presence means the metric is not expected to be emitted on this GPU
+            # (deprecated, platform-contingent). The completeness test only checks
+            # metrics the exporter is expected to export.
+            skip_pres, _ = metric_util.get_metric_skip(
+                metric_to_test, cluster_node.gpu_series, "presence")
+            if skip_pres:
+                Logger.info(f"Skipping presence check for {metric_to_test} on "
+                            f"{cluster_node.gpu_series} (skip.presence set)")
+                continue
             Logger.info(f"Checking {metric_to_test} among exported metrics for node {node_name}")
             # Socket-scope metrics are present only on each GPU's first partition.
             step = slices_per_gpu if metric_util.metric_scope(metric_to_test, cluster_node.gpu_series) == 'socket' else 1
@@ -458,6 +501,11 @@ def test_exporter_metrics_completeness(gpu_cluster, images, metrics_samples, met
                                                images["metricsExporter.image.version"],
                                                num_gpus=cluster_node.num_gpus):
             continue
+        # skip.presence: metric not expected to be emitted on this GPU
+        skip_pres, _ = metric_util.get_metric_skip(
+            metric_to_test, cluster_node.gpu_series, "presence")
+        if skip_pres:
+            continue
         metric_validated = True
 
         metric_metadata = metric_util.get_metric_metadata(metric_to_test)
@@ -475,7 +523,18 @@ def test_exporter_metrics_completeness(gpu_cluster, images, metrics_samples, met
         gpu_ids = list(range(0, total_slices, step))
         gpu_count = len(gpu_ids)
         num_samples = idle_metrics['num-samples']
-        total_samples = num_samples * 2  # idle + load
+        # Workload-contingent metrics (e.g. GPU_PROCESS_CU_OCCUPANCY) are only emitted
+        # when an active GPU compute process is running — absent at idle by design.
+        # metrics_samples loads one GPU per node — restrict check to those GPUs only
+        # and use load samples only (idle absence is expected).
+        workload_contingent = metric_util.get_contingent_type(metric_to_test) == "workload"
+        if workload_contingent:
+            loaded_count = loaded_gpu_count.get(node_name, 0)
+            gpu_ids = gpu_ids[:loaded_count]  # only GPUs with active workload
+            gpu_count = len(gpu_ids)
+            total_samples = num_samples  # load samples only
+        else:
+            total_samples = num_samples * 2  # idle + load
 
         # Parse each sample once rather than once per GPU.
         idle_exporters = [metric_util.parse_metric_data(idle_metrics['exporter'][s])
@@ -493,11 +552,13 @@ def test_exporter_metrics_completeness(gpu_cluster, images, metrics_samples, met
         for gpu_id in gpu_ids:
             missing = []
             for sample_id in range(num_samples):
-                idle_exporter = idle_exporters[sample_id]
-                if not _is_metric_present(metric_to_test, metric_types, gpu_id, idle_exporter):
-                    missing.append(('idle', sample_id))
-                    sample_absent_gpus['idle'][sample_id].append(gpu_id)
-                    Logger.warning(f"Completeness: {metric_to_test} gpu:{gpu_id} absent in idle sample {sample_id}")
+                # Skip idle check for workload-contingent metrics — absent at idle by design
+                if not workload_contingent:
+                    idle_exporter = idle_exporters[sample_id]
+                    if not _is_metric_present(metric_to_test, metric_types, gpu_id, idle_exporter):
+                        missing.append(('idle', sample_id))
+                        sample_absent_gpus['idle'][sample_id].append(gpu_id)
+                        Logger.warning(f"Completeness: {metric_to_test} gpu:{gpu_id} absent in idle sample {sample_id}")
 
                 load_exporter = load_exporters[sample_id]
                 if not _is_metric_present(metric_to_test, metric_types, gpu_id, load_exporter):
@@ -508,7 +569,8 @@ def test_exporter_metrics_completeness(gpu_cluster, images, metrics_samples, met
             gpu_missing[gpu_id] = missing
             present = total_samples - len(missing)
             Logger.info(f"Worker: {node_name} GPU: {gpu_id} — "
-                        f"{metric_to_test} present in {present}/{total_samples} samples")
+                        f"{metric_to_test} present in {present}/{total_samples} samples"
+                        f"{' (load-only, workload-contingent)' if workload_contingent else ''}")
 
         # --- GPU dimension: classify by fraction of samples missing per GPU ---
         # hard-fail: ≥50% of total_samples missing for a GPU
@@ -569,14 +631,14 @@ def test_exporter_metrics_completeness(gpu_cluster, images, metrics_samples, met
         pytest.skip(f"Metric {metric_to_test} cannot be validated in this setup — skip")
 
 
-def test_exporter_metrics_value_accuracy(gpu_cluster, images, metrics_samples, metric_to_test, environment):
+def test_exporter_metrics_value_accuracy(gpu_cluster, images, metrics_samples, accuracy_metric_to_test, environment):
     """
     To verify that the metrics published by the AMD Device Metrics Exporter (DME)
     accurately reflect the real-time hardware state as reported by the amd-smi utility.
     """
 
     global Logger
-    metric_metadata = metric_util.get_metric_metadata(metric_to_test)
+    metric_metadata = metric_util.get_metric_metadata(accuracy_metric_to_test)
     metric_types = metric_metadata.get("type", {})
     def _extract_amd_smi_value(amd_smi_metrics, path_to_metric):
         if len(path_to_metric) == 0:
@@ -586,7 +648,8 @@ def test_exporter_metrics_value_accuracy(gpu_cluster, images, metrics_samples, m
         else:
             return _extract_amd_smi_value(amd_smi_metrics.get(path_to_metric[0], {}), path_to_metric[1:])
 
-    def _analyze_metrics_collection(metric_to_test, gpu_id, partition_id, metric_data):
+    def _analyze_metrics_collection(metric_to_test, gpu_id, partition_id, metric_data,
+                                    skip_deep_sleep_idle=False):
         num_samples = metric_data['num-samples']
         Logger.info(f"Processing {metric_data['title']} - total samples {num_samples}")
         hit_count = 0
@@ -603,6 +666,17 @@ def test_exporter_metrics_value_accuracy(gpu_cluster, images, metrics_samples, m
             # Extract amd-smi metrics for current sample_id
             new_sample = re.sub(pattern, replacement, all_amd_smi_metrics[sample_id].replace("'", "\""))
             amd_smi_metrics = json.loads(new_sample)
+
+            # Skip idle samples where deep sleep is active — the hardware clock
+            # drops below the amd-smi P-state table value; both readings are correct
+            # but measure different things. Load samples are always compared.
+            if skip_deep_sleep_idle and metric_data['title'] == 'idle':
+                if metric_util.is_deep_sleep_active(amd_smi_metrics):
+                    Logger.info(f"Sample {sample_id}: deep sleep active on "
+                                f"{metric_data['title']} — skipping comparison for {metric_to_test}")
+                    missing_count += 1
+                    continue
+
             gpu_support_info = metric_util.get_metric_support_info(metric_metadata, metric_data["gpu-series"])
             K8Helper.triage(environment, (gpu_support_info != None),
                             f"Missing gpu-support-info for {metric_to_test}, {metric_metadata}, {metric_data['gpu-series']}",
@@ -778,9 +852,15 @@ def test_exporter_metrics_value_accuracy(gpu_cluster, images, metrics_samples, m
             pytest.fail(f"Unable to get worker node from cluster for ip: {node_ip}")
         node_name = k8_util.k8_get_node_hostname(node)
 
-        if not metric_util.is_metric_supported(metric_to_test, cluster_node.gpu_series, cluster_node.amdgpu_driver_version, 
+        if not metric_util.is_metric_supported(accuracy_metric_to_test, cluster_node.gpu_series, cluster_node.amdgpu_driver_version, 
                                                images["metricsExporter.image.version"],
                                                num_gpus=cluster_node.num_gpus):
+            continue
+        skip_acc, skip_reason = metric_util.get_metric_skip(
+            accuracy_metric_to_test, cluster_node.gpu_series, "accuracy")
+        if skip_acc:
+            Logger.info(f"Node {node_name} — skipping accuracy check for "
+                        f"{accuracy_metric_to_test} on {cluster_node.gpu_series}: {skip_reason}")
             continue
         metric_validated = True
 
@@ -800,12 +880,16 @@ def test_exporter_metrics_value_accuracy(gpu_cluster, images, metrics_samples, m
         gpu_capacity, _ = k8_util.k8_get_node_gpu_capacity(node_name)
         gpu_count = min(cluster_node.num_gpus, gpu_capacity) if gpu_capacity > 0 else cluster_node.num_gpus
 
+        ds_sensitive = metric_util.is_deep_sleep_sensitive(accuracy_metric_to_test, cluster_node.gpu_series)
         for gpu_id in range(gpu_count):
             num_samples = idle_metrics['num-samples']
-            idle_hit_count, idle_miss_count, idle_missing_count = _analyze_metrics_collection(metric_to_test, gpu_id, partition_id, idle_metrics)
+            idle_hit_count, idle_miss_count, idle_missing_count = _analyze_metrics_collection(
+                accuracy_metric_to_test, gpu_id, partition_id, idle_metrics,
+                skip_deep_sleep_idle=ds_sensitive)
             Logger.info(f"Worker: {node_name} GPU: {gpu_id} - Idle Hit/Miss/Missing: {idle_hit_count}/{idle_miss_count}/{idle_missing_count}")
 
-            load_hit_count, load_miss_count, load_missing_count = _analyze_metrics_collection(metric_to_test, gpu_id, partition_id, workload_metrics)
+            load_hit_count, load_miss_count, load_missing_count = _analyze_metrics_collection(
+                accuracy_metric_to_test, gpu_id, partition_id, workload_metrics)
             Logger.info(f"Worker: {node_name} GPU: {gpu_id} - Loaded Hit/Miss/Missing: {load_hit_count}/{load_miss_count}/{load_missing_count}")
 
             # effective = samples where both amd-smi and exporter had comparable data
@@ -814,33 +898,33 @@ def test_exporter_metrics_value_accuracy(gpu_cluster, images, metrics_samples, m
 
             # If amd-smi returned N/A for all samples, the metric is not supported on this GPU
             if idle_effective == 0 and load_effective == 0:
-                Logger.warning(f"Worker: {node_name} GPU: {gpu_id} - {metric_to_test}: no comparable samples "
+                Logger.warning(f"Worker: {node_name} GPU: {gpu_id} - {accuracy_metric_to_test}: no comparable samples "
                                f"(amd-smi N/A or exporter missing in all samples), skipping accuracy check")
                 continue
 
             # At least one hit among samples where comparison was possible
             K8Helper.triage(environment, (idle_effective == 0 or idle_hit_count >= 1),
-                            f"IDLE Metric: {metric_to_test} GPU: {gpu_id} not in sync, "
+                            f"IDLE Metric: {accuracy_metric_to_test} GPU: {gpu_id} not in sync, "
                             f"hit: {idle_hit_count}, miss: {idle_miss_count}, missing: {idle_missing_count}",
                             skip_techsupport=True)
             K8Helper.triage(environment, (load_effective == 0 or load_hit_count >= 1),
-                            f"LOAD Metric: {metric_to_test} GPU: {gpu_id} not in sync, "
+                            f"LOAD Metric: {accuracy_metric_to_test} GPU: {gpu_id} not in sync, "
                             f"hit: {load_hit_count}, miss: {load_miss_count}, missing: {load_missing_count}",
                             skip_techsupport=True)
 
             # Relaxing passing conditions — ≥50% hit rate among effective comparisons
             K8Helper.triage(environment, (idle_effective == 0 or idle_hit_count >= int(0.50 * idle_effective)),
-                            f"IDLE Metric: {metric_to_test} GPU: {gpu_id} not in sync, "
+                            f"IDLE Metric: {accuracy_metric_to_test} GPU: {gpu_id} not in sync, "
                             f"hit: {idle_hit_count}, miss: {idle_miss_count}, missing: {idle_missing_count}",
                             expected_to_fail=True)
             K8Helper.triage(environment, (load_effective == 0 or load_hit_count >= int(0.50 * load_effective)),
-                            f"LOAD Metric: {metric_to_test} GPU: {gpu_id} not in sync, "
+                            f"LOAD Metric: {accuracy_metric_to_test} GPU: {gpu_id} not in sync, "
                             f"hit: {load_hit_count}, miss: {load_miss_count}, missing: {load_missing_count}",
                             expected_to_fail=True)
 
 
     if not metric_validated:
-        pytest.skip(f"Metric {metric_to_test} cannot be validated in this setup - skip")
+        pytest.skip(f"Metric {accuracy_metric_to_test} cannot be validated in this setup - skip")
 
 def test_exporter_prof_metrics_support(gpu_cluster, images, metrics_samples, prof_metric_to_test, environment):
     """
@@ -1001,7 +1085,7 @@ def test_metric_coverage(gpu_cluster, images, metrics_samples, environment):
                     f"DME exports metrics not tracked in metrics-support.json: {failed_nodes}")
 
 
-def test_exporter_metric_nonzero_in_samples(gpu_cluster, images, metrics_samples, metric_to_test, environment):
+def test_exporter_metric_nonzero_in_samples(gpu_cluster, images, metrics_samples, nonzero_metric_to_test, environment):
     """
     Guard against 'all-zero nirvana': at least one idle or load sample must
     report a non-zero value for this metric on each GPU.
@@ -1030,7 +1114,7 @@ def test_exporter_metric_nonzero_in_samples(gpu_cluster, images, metrics_samples
     K8Helper.triage(environment, (len(gpu_nodes) > 0), "No nodes with AMD/GPU found in the cluster")
     all_idle_metrics, all_workload_metrics, loaded_gpu_count = metrics_samples
 
-    metric_metadata = metric_util.get_metric_metadata(metric_to_test)
+    metric_metadata = metric_util.get_metric_metadata(nonzero_metric_to_test)
     metric_types = metric_metadata.get('type', {})
 
     failed_gpus = {}
@@ -1042,10 +1126,16 @@ def test_exporter_metric_nonzero_in_samples(gpu_cluster, images, metrics_samples
             pytest.fail(f"Unable to get worker node from cluster for ip: {node_ip}")
         node_name = k8_util.k8_get_node_hostname(node)
 
-        if not metric_util.is_metric_supported(metric_to_test, cluster_node.gpu_series,
+        if not metric_util.is_metric_supported(nonzero_metric_to_test, cluster_node.gpu_series,
                                                cluster_node.amdgpu_driver_version,
                                                images["metricsExporter.image.version"],
                                                num_gpus=cluster_node.num_gpus):
+            continue
+        skip_nz, skip_reason = metric_util.get_metric_skip(
+            nonzero_metric_to_test, cluster_node.gpu_series, "nonzero")
+        if skip_nz:
+            Logger.info(f"Node {node_name} — skipping nonzero check for "
+                        f"{nonzero_metric_to_test} on {cluster_node.gpu_series}: {skip_reason}")
             continue
         metric_validated = True
 
@@ -1067,15 +1157,15 @@ def test_exporter_metric_nonzero_in_samples(gpu_cluster, images, metrics_samples
             )
             for raw, _phase in all_raw:
                 parsed = metric_util.parse_metric_data(raw)
-                if 'labeled' in metric_types and ':' in metric_to_test:
+                if 'labeled' in metric_types and ':' in nonzero_metric_to_test:
                     label_name = metric_types['labeled']['label']
-                    metric_name, label_value = metric_to_test.split(':', 1)
+                    metric_name, label_value = nonzero_metric_to_test.split(':', 1)
                     entries = [
                         e for e in _get_entries(parsed, metric_name.lower(), gpu_id)
                         if e['labels'].get(label_name, '').lower() == label_value.lower()
                     ]
                 else:
-                    base = metric_to_test.split(':')[0]
+                    base = nonzero_metric_to_test.split(':')[0]
                     entries = _get_entries(parsed, base.lower(), gpu_id)
                 for e in entries:
                     try:
@@ -1087,16 +1177,16 @@ def test_exporter_metric_nonzero_in_samples(gpu_cluster, images, metrics_samples
 
             if max_val == 0:
                 Logger.warning(
-                    f"Node {node_name} GPU:{gpu_id} — {metric_to_test} reported 0 "
+                    f"Node {node_name} GPU:{gpu_id} — {nonzero_metric_to_test} reported 0 "
                     f"in all {len(all_raw)} samples (idle+load)"
                 )
-                failed_gpus[f"{node_name}/gpu:{gpu_id}"] = metric_to_test
+                failed_gpus[f"{node_name}/gpu:{gpu_id}"] = nonzero_metric_to_test
 
     if not metric_validated:
-        pytest.skip(f"Metric {metric_to_test} cannot be validated in this setup - skip")
+        pytest.skip(f"Metric {nonzero_metric_to_test} cannot be validated in this setup - skip")
 
     K8Helper.triage(environment, not failed_gpus,
-        f"{metric_to_test} reported 0 in all idle+load samples for: {list(failed_gpus.keys())}. "
+        f"{nonzero_metric_to_test} reported 0 in all idle+load samples for: {list(failed_gpus.keys())}. "
         f"Possible broken metric collection. "
         f"Add skip-validation: 'yes' to metrics-support.json if this metric is legitimately always 0.",
         skip_techsupport=True)

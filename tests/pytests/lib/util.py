@@ -56,10 +56,6 @@ class K8Helper:
         STOP_WORKLOAD   = 2
 
     @staticmethod
-    def get_amd_smi_path(environment):
-        return "/opt/rocm/bin/amd-smi"
-
-    @staticmethod
     def wait_for_upgrade_completion_status(environment, devicecfg_list, gpu_nodes, fail_on_timeout=True):
         # Check for kmm-worker-{gpu-node-name}-test-deviceconfig PODs to be started and completed
         # fail_on_timeout: if False, log error but don't fail test (useful for teardown recovery)

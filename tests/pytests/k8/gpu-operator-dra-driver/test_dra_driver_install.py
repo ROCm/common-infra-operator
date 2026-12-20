@@ -25,9 +25,12 @@ import re
 import time
 import json
 import logging
+import yaml
 import lib.helm_util as helm_util
 import lib.k8_util as k8_util
 import lib.dra_util as dra_util
+import lib.dra_autopartition_util as autopartition_util
+import lib.amdgpu as amdgpu_util
 import lib.common as common
 from lib.util import K8Helper
 
@@ -35,6 +38,18 @@ Logger = logging.getLogger("k8.test_dra_driver_install")
 
 # DRA driver chart name constant
 DRA_DRIVER_CHART_NAME = "k8s-gpu-dra-driver"
+
+# Host kernel modules, needed because the driver runs modprobe from inside the pod
+LIB_MODULES_PATH = "/lib/modules"
+PLUGIN_CONTAINER_NAME = "plugin"
+
+# Set on the plugin pod, and granted to it, when the node's amdgpu module is KMM-managed
+KMM_DRIVER_ENABLED_ENV = "KMM_DRIVER_ENABLED"
+NODE_MODULES_CONFIGS_RESOURCE = "nodemodulesconfigs"
+KMM_REQUIRED_VERBS = {"get", "list", "delete"}
+
+# Extended resource the chart maps by default
+DEFAULT_EXTENDED_RESOURCE = "amd.com/gpu"
 
 
 def check_amd_gpu_deviceclass_exists(environment, deviceclass_name="gpu.amd.com"):
@@ -131,6 +146,85 @@ def check_dra_driver_resource_class(environment):
     )
 
 
+def check_dra_driver_lib_modules_mount(
+    dra_driver_release_name, dra_driver_namespace, environment
+):
+    """Check the plugin pod mounts the host's /lib/modules read-only
+
+    The driver reloads the amdgpu module by running modprobe inside the plugin pod, so
+    the pod needs the host's kernel modules.
+
+    kubectl equivalent:
+        kubectl get pods -n <namespace> -o yaml
+        # expect a hostPath volume for /lib/modules and a read-only mount in the plugin container
+
+    Args:
+        dra_driver_release_name: Name of the Helm release
+        dra_driver_namespace: Namespace where DRA driver is installed
+        environment: Test environment
+    """
+    pod_name_prefix = f"{dra_driver_release_name}-{DRA_DRIVER_CHART_NAME}-kubeletplugin"
+
+    ret_code, pods = k8_util.k8_get_pods(
+        dra_driver_namespace, pod_name_pattern=pod_name_prefix
+    )
+    K8Helper.triage(environment, ret_code == 0, "Failed to get DRA driver pods")
+    K8Helper.triage(
+        environment,
+        bool(pods),
+        f"No DRA driver pods found matching '{pod_name_prefix}'",
+    )
+
+    for pod in pods or []:
+        pod_name = pod["metadata"]["name"]
+
+        volume_names = [
+            volume["name"]
+            for volume in pod["spec"].get("volumes") or []
+            if (volume.get("host_path") or {}).get("path") == LIB_MODULES_PATH
+        ]
+        K8Helper.triage(
+            environment,
+            bool(volume_names),
+            f"Pod {pod_name}: no hostPath volume for {LIB_MODULES_PATH}",
+        )
+
+        plugin_container = next(
+            (
+                container
+                for container in pod["spec"].get("containers") or []
+                if container["name"] == PLUGIN_CONTAINER_NAME
+            ),
+            None,
+        )
+        K8Helper.triage(
+            environment,
+            plugin_container is not None,
+            f"Pod {pod_name}: no container named '{PLUGIN_CONTAINER_NAME}'",
+        )
+
+        mounts = [
+            mount
+            for mount in plugin_container.get("volume_mounts") or []
+            if mount.get("name") in volume_names
+            and mount.get("mount_path") == LIB_MODULES_PATH
+        ]
+        K8Helper.triage(
+            environment,
+            bool(mounts),
+            f"Pod {pod_name}: container '{PLUGIN_CONTAINER_NAME}' does not mount "
+            f"{LIB_MODULES_PATH}",
+        )
+
+        K8Helper.triage(
+            environment,
+            all(mount.get("read_only") is True for mount in mounts),
+            f"Pod {pod_name}: {LIB_MODULES_PATH} is mounted writable, expected read-only",
+        )
+
+        Logger.info(f"Pod {pod_name}: {LIB_MODULES_PATH} is mounted read-only")
+
+
 def check_dra_driver_logs_no_errors(dra_driver_namespace, environment):
     """Check that DRA driver pods have no critical errors in logs
 
@@ -213,6 +307,7 @@ def test_dra_driver_install(
     dra_driver_namespace,
     dra_driver_install,
     environment,
+    images,
 ):
     """Test DRA driver installation via Helm chart.
 
@@ -223,6 +318,7 @@ def test_dra_driver_install(
         - Helm release is deployed with status "deployed"
         - DRA driver namespace exists
         - DRA driver pods are running
+        - The plugin pod mounts the host's /lib/modules read-only, for releases that have it
         - No critical errors in pod logs
 
     Fixtures:
@@ -282,6 +378,15 @@ def test_dra_driver_install(
     # Check DRA driver pods are running
     Logger.info("Checking DRA driver pods...")
     check_dra_driver_pods(dra_driver_release_name, dra_driver_namespace, environment, gpu_cluster)
+
+    # Check the plugin pod can reach the host's kernel modules
+    if dra_util.is_driver_feature_supported(
+        "libModulesMount", dra_util.get_dra_driver_version(images)
+    ):
+        Logger.info("Checking /lib/modules mount on the plugin pod...")
+        check_dra_driver_lib_modules_mount(
+            dra_driver_release_name, dra_driver_namespace, environment
+        )
 
     # Check AMD GPU DeviceClass is created
     Logger.info("Checking AMD GPU DeviceClass...")
@@ -364,6 +469,7 @@ def test_dra_driver_uninstall(
     dra_driver_install,
     images,
     environment,
+    dra_driver_base_values,
 ):
     """Test DRA driver uninstallation and cleanup.
 
@@ -517,6 +623,7 @@ def test_dra_driver_uninstall(
         dra_chart,
         dra_version,
         values_yaml,
+        **dra_driver_base_values,
     )
 
     if ret_code != 0:
@@ -555,6 +662,7 @@ def test_dra_driver_device_class_create_false(
     dra_driver_install,
     images,
     environment,
+    dra_driver_base_values,
 ):
     """Test that deviceClass.create=false prevents DeviceClass creation.
 
@@ -626,7 +734,7 @@ def test_dra_driver_device_class_create_false(
         )
         dra_util.generate_dra_driver_values(images, values_yaml)
 
-    # Install with deviceClass.create=false via --set
+    # Install with deviceClass.create=false via --set; preserve base values
     ret_code, ret_stdout, ret_stderr = helm_util.helm_install(
         gpu_cluster,
         dra_driver_release_name,
@@ -634,7 +742,7 @@ def test_dra_driver_device_class_create_false(
         dra_chart,
         dra_version,
         values_yaml,
-        **{"deviceClass.create": "false"},
+        **{**dra_driver_base_values, "deviceClass.create": "false"},
     )
     K8Helper.triage(
         environment,
@@ -710,6 +818,7 @@ def test_dra_driver_device_class_create_false(
         dra_chart,
         dra_version,
         values_yaml,
+        **dra_driver_base_values,
     )
     K8Helper.triage(
         environment,
@@ -736,3 +845,596 @@ def test_dra_driver_device_class_create_false(
     )
 
     Logger.info("✓ deviceClass.create=false test completed: DeviceClass creation correctly suppressed")
+
+
+def test_dra_driver_kmm_driver_enabled(
+    gpu_cluster,
+    dra_driver_release_name,
+    dra_driver_namespace,
+    dra_driver_install,
+    images,
+    environment,
+):
+    """Test that kubeletPlugin.kmmDriverEnabled controls the KMM setting and permissions.
+
+    Where KMM manages the amdgpu module, the driver cannot reload it with modprobe
+    alone. It unloads the module and deletes the node's NodeModulesConfig so the KMM
+    operator rebuilds and reloads it. This chart value turns that path on.
+
+    Validates:
+        - kmmDriverEnabled=true gives the plugin container KMM_DRIVER_ENABLED=true and
+          a ClusterRole granting get, list and delete on nodemodulesconfigs
+        - kmmDriverEnabled=false gives neither
+
+    Fixtures:
+        dra_driver_install: Ensures the chart and its registry credentials are usable
+        images: Provides the chart reference and version
+
+    helm equivalent:
+        helm template <release> <chart> --set kubeletPlugin.kmmDriverEnabled=true
+
+    Expected outcome:
+        The setting adds both the environment variable and the permissions when on,
+        and neither when off
+    """
+    global Logger
+
+    dra_util.skip_unless_dra_feature_supported(
+        "kmmDriverEnabled", dra_util.get_dra_driver_version(images)
+    )
+
+    def plugin_kmm_env_value(manifests):
+        """KMM_DRIVER_ENABLED on the rendered plugin container, None when not set"""
+        for manifest in manifests:
+            if manifest.get("kind") != "DaemonSet":
+                continue
+            pod_spec = manifest.get("spec", {}).get("template", {}).get("spec", {})
+            for container in pod_spec.get("containers") or []:
+                if container.get("name") != PLUGIN_CONTAINER_NAME:
+                    continue
+                for env in container.get("env") or []:
+                    if env.get("name") == KMM_DRIVER_ENABLED_ENV:
+                        return env.get("value")
+        return None
+
+    def cluster_role_verbs_on_nodemodulesconfigs(manifests):
+        """Verbs the rendered ClusterRoles grant on nodemodulesconfigs"""
+        granted_verbs = set()
+        for manifest in manifests:
+            if manifest.get("kind") != "ClusterRole":
+                continue
+            for rule in manifest.get("rules") or []:
+                if NODE_MODULES_CONFIGS_RESOURCE in (rule.get("resources") or []):
+                    granted_verbs.update(rule.get("verbs") or [])
+        return granted_verbs
+
+    dra_chart = images.get("dra-driver.helm-chart", None)
+    dra_version = images.get("dra-driver.version")
+
+    K8Helper.triage(
+        environment,
+        dra_chart is not None,
+        "DRA driver helm chart not found in image manifest",
+    )
+
+    for enabled in (True, False):
+        value = "true" if enabled else "false"
+        Logger.info(f"Rendering the chart with kubeletPlugin.kmmDriverEnabled={value}")
+
+        ret_code, rendered, ret_stderr = helm_util.helm_template(
+            gpu_cluster,
+            dra_driver_release_name,
+            dra_chart,
+            dra_driver_namespace,
+            set_values={"kubeletPlugin.kmmDriverEnabled": value},
+            version=dra_version,
+        )
+        K8Helper.triage(
+            environment,
+            ret_code == 0,
+            f"helm template with kmmDriverEnabled={value} failed: {ret_stderr}",
+        )
+
+        manifests = [manifest for manifest in yaml.safe_load_all(rendered) if manifest]
+        kmm_env_value = plugin_kmm_env_value(manifests)
+        granted_verbs = cluster_role_verbs_on_nodemodulesconfigs(manifests)
+
+        Logger.info(
+            f"  {KMM_DRIVER_ENABLED_ENV}={kmm_env_value}, "
+            f"{NODE_MODULES_CONFIGS_RESOURCE} verbs: {sorted(granted_verbs)}"
+        )
+
+        if enabled:
+            K8Helper.triage(
+                environment,
+                kmm_env_value == "true",
+                f"kmmDriverEnabled=true: plugin container has "
+                f"{KMM_DRIVER_ENABLED_ENV}='{kmm_env_value}', expected 'true'",
+            )
+            K8Helper.triage(
+                environment,
+                KMM_REQUIRED_VERBS.issubset(granted_verbs),
+                f"kmmDriverEnabled=true: ClusterRole grants {sorted(granted_verbs)} on "
+                f"{NODE_MODULES_CONFIGS_RESOURCE}, expected at least "
+                f"{sorted(KMM_REQUIRED_VERBS)}",
+            )
+        else:
+            K8Helper.triage(
+                environment,
+                kmm_env_value is None,
+                f"kmmDriverEnabled=false: plugin container has "
+                f"{KMM_DRIVER_ENABLED_ENV}='{kmm_env_value}', expected it to be absent",
+            )
+            K8Helper.triage(
+                environment,
+                not granted_verbs,
+                f"kmmDriverEnabled=false: ClusterRole grants {sorted(granted_verbs)} on "
+                f"{NODE_MODULES_CONFIGS_RESOURCE}, expected none",
+            )
+
+    Logger.info("✓ kmmDriverEnabled controls the KMM setting and permissions")
+
+
+def pytest_generate_tests(metafunc):
+    """Parametrize the extended resource name test, or emit one skip below 1.36.
+
+    Mapping an extended resource name to a DeviceClass needs Kubernetes 1.36. Without
+    this the three names each appear as a separate skipped row for the same reason.
+    When the version cannot be read every name is generated and the test skips itself
+    at runtime.
+    """
+    if "extended_resource_name" not in metafunc.fixturenames:
+        return
+
+    names = [
+        pytest.param(None, DEFAULT_EXTENDED_RESOURCE, id="default"),
+        pytest.param("", None, id="cleared"),
+        pytest.param("example.com/gpu", "example.com/gpu", id="custom"),
+    ]
+    try:
+        # Connect for ourselves: this runs before any fixture. A GPU probe would
+        # start a debug Pod on every node just to read a version
+        k8_util.k8_lib_init(os.path.expanduser("~/.kube/config"))
+        found = k8_util.k8_get_version_tuple()
+    except Exception as e:
+        Logger.warning(f"Kubernetes version unreadable at collection: {e}")
+        metafunc.parametrize("extended_resource_name, mapped_name", names)
+        return
+
+    min_version = tuple(dra_util.DRA_DRIVER_FEATURES["extendedResourceName"]["min_version"])
+    if found >= min_version:
+        metafunc.parametrize("extended_resource_name, mapped_name", names)
+        return
+
+    metafunc.parametrize(
+        "extended_resource_name, mapped_name",
+        [
+            pytest.param(
+                None,
+                None,
+                marks=pytest.mark.skip(
+                    reason=f"Mapping an extended resource name to a DeviceClass needs "
+                    f"Kubernetes {min_version[0]}.{min_version[1]}+, cluster is "
+                    f"{found[0]}.{found[1]}"
+                ),
+            )
+        ],
+    )
+
+
+def test_dra_driver_extended_resource_name(
+    request,
+    gpu_cluster,
+    dra_driver_namespace,
+    dra_driver_values,
+    environment,
+    images,
+    extended_resource_name,
+    mapped_name,
+):
+    """Test that DRA serves the configured extended resource name, and only that one.
+
+    A device-plugin pod spec asks for a GPU through resource limits rather than a
+    ResourceClaim. The chart puts deviceClass.extendedResourceName on the DeviceClass,
+    so Kubernetes maps that name to it and generates the claim for the Pod. Existing
+    workloads then keep working unchanged.
+
+    Test Flow:
+        1. Install with the setting at its default, cleared, and set to another name
+        2. Read the DeviceClass to confirm what it carries
+        3. Run Pods asking for the mapped name, for amd.com/gpu, and for the
+           per-partition name the device plugin would advertise on this hardware
+
+    Validates:
+        - The DeviceClass carries the configured name, and nothing when cleared
+        - A Pod asking for the mapped name runs, is given one GPU, and has exactly one
+          ResourceClaim generated for it
+        - A Pod asking for any other name stays Pending with no claim generated
+        - Per-partition names are never carried over, in any of the three installs
+
+    Fixtures:
+        dra_driver_values: Applies the Helm setting and restores the default afterwards
+        images: Provides the driver release, for the setting's minimum
+
+    kubectl equivalents:
+        kubectl get deviceclass gpu.amd.com -o jsonpath='{.spec.extendedResourceName}'
+        kubectl get pod <pod> -n <namespace>
+        kubectl get resourceclaims -n <namespace>
+
+    Expected outcome:
+        Only the configured name is served, and it is served through a generated claim
+    """
+    global Logger
+
+    dra_util.skip_unless_dra_feature_supported(
+        "extendedResourceName", dra_util.get_dra_driver_version(images)
+    )
+
+    if extended_resource_name is not None:
+        dra_driver_values(
+            {"deviceClass.extendedResourceName": extended_resource_name}
+        )
+
+    exists, err, device_class = dra_util.verify_device_class_exists(
+        dra_util.get_dra_api_version(environment), dra_util.DEVICE_CLASS_NAME
+    )
+    K8Helper.triage(environment, exists, f"DeviceClass not found: {err}")
+    published_name = device_class.get("spec", {}).get("extendedResourceName")
+    K8Helper.triage(
+        environment,
+        published_name == mapped_name,
+        f"DeviceClass {dra_util.DEVICE_CLASS_NAME} carries extendedResourceName "
+        f"'{published_name}', expected '{mapped_name}'",
+    )
+
+    # Names to try in this install: the mapped one is served, every other one is not
+    resource_expectations = []
+    if mapped_name:
+        resource_expectations.append((mapped_name, True))
+    if mapped_name != DEFAULT_EXTENDED_RESOURCE:
+        resource_expectations.append((DEFAULT_EXTENDED_RESOURCE, False))
+
+    # The device plugin advertises amd.com/<compute>_<memory> for the modes a GPU can be
+    # partitioned into. Those names are deliberately not carried over to DRA.
+    partition_resource = ""
+    for node in gpu_cluster.cluster_nodes:
+        if not node.is_gpu_node():
+            continue
+        partition_profiles = amdgpu_util.get_gpu_features_by_series(node.gpu_series).get(
+            "partition_profiles", []
+        )
+        # Partition modes other than the whole-GPU one
+        partitioned_profiles = [
+            profile for profile in partition_profiles
+            if not profile.lower().startswith("spx")
+        ]
+        if partition_profiles:
+            profile = next(iter(partitioned_profiles or partition_profiles))
+            partition_resource = f"amd.com/{profile.lower()}"
+            break
+
+    if partition_resource:
+        resource_expectations.append((partition_resource, False))
+    else:
+        Logger.info(
+            "No partitionable GPU model on this cluster, skipping the "
+            "per-partition resource name"
+        )
+
+    created_pods = []
+
+    request.addfinalizer(
+        lambda: dra_util.cleanup_pods_and_claims(
+            dra_driver_namespace, pod_names=created_pods
+        )
+    )
+
+    for resource_name, should_be_served in resource_expectations:
+        pod_name = "ext-res-" + re.sub(r"[^a-z0-9]+", "-", resource_name.lower()).strip("-")
+        # Remove leftovers from a run killed before its finalizers
+        dra_util.cleanup_pods_and_claims(dra_driver_namespace, pod_names=[pod_name])
+
+        Logger.info(
+            f"Pod {pod_name} asks for {resource_name}, served={should_be_served}"
+        )
+        ret_code, _, ret_stderr = dra_util.create_pod_with_extended_resource(
+            pod_name,
+            dra_driver_namespace,
+            resource_name,
+            image=dra_util.TEST_POD_IMAGE,
+        )
+        K8Helper.triage(
+            environment, ret_code == 0, f"Failed to create Pod {pod_name}: {ret_stderr}"
+        )
+        created_pods.append(pod_name)
+
+        if should_be_served:
+            failed_pods = k8_util.k8_check_pod_running(
+                dra_driver_namespace, [common.PodInfo(pod_name, 1, 1)]
+            )
+            K8Helper.triage(
+                environment,
+                not failed_pods,
+                f"Pod asking for {resource_name} did not reach Running - {failed_pods}",
+            )
+
+            gpu_count = dra_util.get_pod_gpu_count(pod_name, dra_driver_namespace)
+            K8Helper.triage(
+                environment,
+                gpu_count == 1,
+                f"Pod asking for {resource_name} can see {gpu_count} GPU device(s), "
+                f"expected 1",
+            )
+        else:
+            decided, pod = dra_util.wait_for_scheduler_decision(pod_name, dra_driver_namespace)
+            K8Helper.triage(
+                environment,
+                decided,
+                f"No scheduler decision for the Pod asking for {resource_name}",
+            )
+            pod_phase = pod.get("status", {}).get("phase", "Unknown")
+            K8Helper.triage(
+                environment,
+                pod_phase == "Pending",
+                f"Pod asking for the unmapped {resource_name} is {pod_phase}, "
+                f"expected Pending",
+            )
+
+            # An Unschedulable Pod has no node; a Pod Pending for another reason has one
+            scheduled_node = pod.get("spec", {}).get("node_name")
+            K8Helper.triage(
+                environment,
+                not scheduled_node,
+                f"Pod asking for the unmapped {resource_name} was scheduled onto "
+                f"{scheduled_node}, expected Unschedulable - its Pending phase has "
+                f"a cause other than that name not being served",
+            )
+
+        claims = dra_util.list_resource_claims_owned_by_pod(
+            dra_driver_namespace, pod_name, strict=True
+        )
+        expected_claims = 1 if should_be_served else 0
+        K8Helper.triage(
+            environment,
+            len(claims) == expected_claims,
+            f"Pod asking for {resource_name} has {len(claims)} generated "
+            f"ResourceClaim(s), expected {expected_claims}",
+        )
+
+        if should_be_served:
+            allocated = dra_util.get_allocated_devices(claims[0])
+            K8Helper.triage(
+                environment,
+                len(allocated) == 1,
+                f"The claim generated for {resource_name} holds "
+                f"{sorted(allocated)}, expected one device",
+            )
+
+            # v1 nests the request fields under 'exactly', v1beta1 does not
+            requests = (claims[0].get("spec", {}).get("devices") or {}).get("requests") or []
+            named_classes = {
+                (device_request.get("exactly") or device_request).get("deviceClassName")
+                for device_request in requests
+            }
+            K8Helper.triage(
+                environment,
+                named_classes == {dra_util.DEVICE_CLASS_NAME},
+                f"The claim generated for {resource_name} names DeviceClass "
+                f"{sorted(named_classes)}, expected {dra_util.DEVICE_CLASS_NAME}",
+            )
+
+    Logger.info(
+        f"✓ extendedResourceName='{extended_resource_name}': only {mapped_name} is served"
+    )
+
+
+def test_dra_driver_request_styles_coexist(
+    request,
+    gpu_cluster,
+    dra_driver_namespace,
+    dra_driver_install,
+    environment,
+    images,
+):
+    """Test that both ways of asking for a GPU work side by side on one node.
+
+    A workload can ask for a GPU through resource limits, the way device-plugin pod
+    specs do, or through a ResourceClaim it writes itself. Both are served by the same
+    driver, so a node must be able to carry one of each at once without the two
+    interfering.
+
+    Test Flow:
+        1. Find a node advertising at least two devices
+        2. Start a Pod using a ResourceClaim the test writes
+        3. Start a Pod asking for amd.com/gpu, with no claim of its own
+        4. Compare the devices the two were given
+
+    Validates:
+        - Both Pods reach Running on the same node
+        - Each is given exactly one GPU
+        - They hold different devices, so neither is sharing with the other
+
+    Fixtures:
+        dra_driver_install: Ensures the DRA driver is installed with its defaults
+        images: Provides the driver release, for the setting's minimum
+
+    kubectl equivalents:
+        kubectl get pods -n <namespace>
+        kubectl get resourceclaims -n <namespace> -o yaml
+
+    Expected outcome:
+        The two request styles coexist, each with a GPU of its own
+
+    Notes:
+        Skips where no node advertises two devices, since each Pod needs one.
+    """
+    global Logger
+
+    dra_util.skip_unless_dra_feature_supported(
+        "extendedResourceName", dra_util.get_dra_driver_version(images)
+    )
+
+    target_node = ""
+    for node in gpu_cluster.cluster_nodes:
+        if not node.is_gpu_node():
+            continue
+        devices = dra_util.get_amd_gpu_devices_from_slices(node_name=node.host_name)
+        Logger.info(f"Node {node.host_name} advertises {len(devices)} device(s)")
+        if len(devices) >= 2:
+            target_node = node.host_name
+            break
+
+    if not target_node:
+        pytest.skip(
+            "No node advertises two devices"
+        )
+
+    claim_name = "coexist-claim"
+    claim_pod_name = "coexist-claim-pod"
+    extended_pod_name = "coexist-extended-pod"
+    node_selector = {"kubernetes.io/hostname": target_node}
+    # Remove leftovers from a run killed before its finalizers
+    dra_util.cleanup_pods_and_claims(
+        dra_driver_namespace,
+        pod_names=[claim_pod_name, extended_pod_name],
+        claim_names=[claim_name],
+    )
+    request.addfinalizer(
+        lambda: dra_util.cleanup_pods_and_claims(
+            dra_driver_namespace,
+            pod_names=[claim_pod_name, extended_pod_name],
+            claim_names=[claim_name],
+        )
+    )
+
+    Logger.info(f"Starting both request styles on node {target_node}")
+
+    ret_code, _, ret_stderr = dra_util.create_resource_claim(
+        claim_name, dra_driver_namespace, dra_util.DEVICE_CLASS_NAME
+    )
+    K8Helper.triage(
+        environment, ret_code == 0, f"Failed to create ResourceClaim: {ret_stderr}"
+    )
+
+    ret_code, _, ret_stderr = dra_util.create_pod_with_resource_claim(
+        claim_pod_name,
+        dra_driver_namespace,
+        claim_name,
+        image=dra_util.TEST_POD_IMAGE,
+        node_selector=node_selector,
+    )
+    K8Helper.triage(
+        environment, ret_code == 0, f"Failed to create the claim Pod: {ret_stderr}"
+    )
+
+    ret_code, _, ret_stderr = dra_util.create_pod_with_extended_resource(
+        extended_pod_name,
+        dra_driver_namespace,
+        DEFAULT_EXTENDED_RESOURCE,
+        image=dra_util.TEST_POD_IMAGE,
+        node_selector=node_selector,
+    )
+    K8Helper.triage(
+        environment,
+        ret_code == 0,
+        f"Failed to create the extended resource Pod: {ret_stderr}",
+    )
+
+    failed_pods = k8_util.k8_check_pod_running(
+        dra_driver_namespace,
+        [
+            common.PodInfo(claim_pod_name, 1, 1),
+            common.PodInfo(extended_pod_name, 1, 1),
+        ],
+    )
+    K8Helper.triage(
+        environment,
+        not failed_pods,
+        f"Pods did not reach Running on {target_node} - {failed_pods}",
+    )
+
+    for pod_name in (claim_pod_name, extended_pod_name):
+        gpu_count = dra_util.get_pod_gpu_count(pod_name, dra_driver_namespace)
+        K8Helper.triage(
+            environment,
+            gpu_count == 1,
+            f"Pod {pod_name} can see {gpu_count} GPU device(s), expected 1",
+        )
+
+    claim_devices = dra_util.get_allocated_devices(
+        dra_util.get_resource_claim(claim_name, dra_driver_namespace)
+    )
+    generated_claims = dra_util.list_resource_claims_owned_by_pod(
+        dra_driver_namespace, extended_pod_name, strict=True
+    )
+    K8Helper.triage(
+        environment,
+        len(generated_claims) == 1,
+        f"Pod asking for {DEFAULT_EXTENDED_RESOURCE} has {len(generated_claims)} "
+        f"generated ResourceClaim(s), expected 1",
+    )
+    extended_devices = (
+        dra_util.get_allocated_devices(generated_claims[0]) if generated_claims else set()
+    )
+
+    Logger.info(
+        f"Claim Pod holds {sorted(claim_devices)}, "
+        f"extended resource Pod holds {sorted(extended_devices)}"
+    )
+    K8Helper.triage(
+        environment,
+        bool(claim_devices) and bool(extended_devices),
+        f"Claim Pod holds {sorted(claim_devices)}, extended resource Pod holds "
+        f"{sorted(extended_devices)}, expected one device each",
+    )
+    K8Helper.triage(
+        environment,
+        not (claim_devices & extended_devices),
+        f"Both Pods hold {sorted(claim_devices & extended_devices)}, "
+        f"expected separate devices",
+    )
+
+    Logger.info(f"✓ Both request styles ran on {target_node} with a GPU each")
+
+
+def test_dra_driver_auto_partition_non_partitionable_gpu(
+    dra_driver_values, dra_driver_namespace, gpu_cluster, environment, images, request
+):
+    """Test that turning AutoPartition on leaves a GPU series that cannot be partitioned alone.
+
+    These GPUs are unaffected by the gate: each stays one ordinary device, whole-GPU
+    claims keep working, and a claim asking for a cpx partition finds no match. The
+    cases for GPUs that can be partitioned are in test_dra_autopartition.py.
+
+    Validates:
+        - The driver rolls out healthy with the gate on
+        - The node still advertises one whole-GPU device per GPU, with no partition devices
+        - A whole-GPU claim is allocated and its Pod runs
+        - A claim for a cpx device is not allocated
+        - An amd.com/gpu Pod runs through the whole-GPU DeviceClass, whose selector also
+          accepts a device with no computePartition
+
+    Fixtures:
+        dra_driver_values: Applies the gate to the installed chart and restores the defaults
+        dra_driver_namespace: Namespace the claims and Pods are created in
+        gpu_cluster: Testbed node list, used to find a node whose series cannot be partitioned
+        images: Provides the driver release, for the gate's minimum
+
+    kubectl equivalents:
+        helm upgrade <release> <chart> -n <namespace> --reset-values \\
+            --set featureGates.AutoPartition=true
+        kubectl get resourceslices -o yaml
+        kubectl get resourceclaims -n <namespace> -o yaml
+
+    Expected outcome:
+        The gate changes nothing for a GPU that cannot be partitioned
+    """
+    global Logger
+
+    dra_util.skip_unless_dra_gate_supported("AutoPartition", dra_util.get_dra_driver_version(images))
+    node = autopartition_util.first_non_partitionable_node(gpu_cluster)
+    if node is None:
+        pytest.skip("Every GPU series on this cluster can be partitioned")
+
+    dra_driver_values({"featureGates.AutoPartition": "true"})
+    autopartition_util.check_non_partitionable_gpu(environment, request, dra_driver_namespace, node)

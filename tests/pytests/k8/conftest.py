@@ -41,7 +41,8 @@ def inbox_driver_skip(environment):
 @pytest.fixture(scope="module", autouse=True)
 def skip_module_below_dra_gate_minimum(request):
     """Skip a whole module marked `pytestmark = pytest.mark.dra_gate("<gate>")` when the
-    cluster is older than that gate's minimum Kubernetes version.
+    cluster is older than that gate's minimum Kubernetes version, or the driver image
+    older than its minimum release.
 
     Module scope matters: pytest sets up module-scoped fixtures such as the driver install
     before function-scoped ones, so a function-scoped skip would run after an install that
@@ -50,7 +51,9 @@ def skip_module_below_dra_gate_minimum(request):
     yet when it runs for the first test."""
     marker = request.node.get_closest_marker("dra_gate")
     if marker:
-        dra_util.skip_unless_dra_gate_supported(marker.args[0])
+        dra_util.skip_unless_dra_gate_supported(
+            marker.args[0], dra_util.get_dra_driver_version(request.getfixturevalue("images"))
+        )
 
 
 @pytest.fixture(scope="session")

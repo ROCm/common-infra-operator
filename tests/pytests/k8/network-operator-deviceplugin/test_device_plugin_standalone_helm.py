@@ -184,7 +184,7 @@ def dp_repo(gpu_cluster, images, environment):
 # ---------- Test 1: Validate chart metadata ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_validate_chart_metadata(gpu_cluster, environment, chart_on_cluster):
+def test_validate_chart_metadata(gpu_cluster, environment, dp_repo, chart_on_cluster):
     """
     Validate Chart.yaml, values.yaml, and helm template output.
 
@@ -244,7 +244,7 @@ def test_validate_chart_metadata(gpu_cluster, environment, chart_on_cluster):
 # ---------- Test 2: Install Helm charts ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_helm_install_device_plugin(gpu_cluster, images, environment, chart_on_cluster):
+def test_helm_install_device_plugin(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Install the standalone Device Plugin Helm chart and verify deployment.
 
@@ -319,7 +319,7 @@ def test_helm_install_device_plugin(gpu_cluster, images, environment, chart_on_c
 # ---------- Test 3: Topology info published ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_topology_info_published(gpu_cluster, images, environment, chart_on_cluster):
+def test_topology_info_published(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Check DP pod logs for TopologyInfo with NUMA IDs.
 
@@ -369,7 +369,7 @@ def test_topology_info_published(gpu_cluster, images, environment, chart_on_clus
 # ---------- Test 4: Enable exporter health check toggle ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_enable_exporter_health_check_toggle(gpu_cluster, images, environment, chart_on_cluster):
+def test_enable_exporter_health_check_toggle(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Toggle enableExporterHealthCheck in ConfigMap, restart pod, verify log differences.
 
@@ -464,7 +464,7 @@ def test_enable_exporter_health_check_toggle(gpu_cluster, images, environment, c
 # ---------- Test 5: Uninstall device plugin ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_uninstall_device_plugin(gpu_cluster, images, environment, chart_on_cluster):
+def test_uninstall_device_plugin(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Uninstall DP and verify DaemonSet, pods terminated, amd.com/nic resource removed.
 
@@ -570,7 +570,7 @@ def test_uninstall_device_plugin(gpu_cluster, images, environment, chart_on_clus
 # ---------- Test 6: Install multiple times, no disruption ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT * 2)
-def test_helm_install_multiple_times_no_disruption(gpu_cluster, images, environment, chart_on_cluster):
+def test_helm_install_multiple_times_no_disruption(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Install DP multiple times and verify no disruption.
 
@@ -658,7 +658,7 @@ def test_helm_install_multiple_times_no_disruption(gpu_cluster, images, environm
 # ---------- Test 7: Helm upgrade charts ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_helm_upgrade_charts(gpu_cluster, images, environment, chart_on_cluster):
+def test_helm_upgrade_charts(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Upgrade DP with value changes and verify revision increments, pods updated.
 
@@ -739,7 +739,7 @@ def test_helm_upgrade_charts(gpu_cluster, images, environment, chart_on_cluster)
 # ---------- Test 8: Disable device config toggle ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_disable_device_config_toggle(gpu_cluster, images, environment, chart_on_cluster):
+def test_disable_device_config_toggle(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Toggle disableDeviceConfig in ConfigMap, restart pod, verify log message changes.
 
@@ -828,7 +828,7 @@ def test_disable_device_config_toggle(gpu_cluster, images, environment, chart_on
 # ---------- Test 9: Exclude topology toggle ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_exclude_topology_toggle(gpu_cluster, images, environment, chart_on_cluster):
+def test_exclude_topology_toggle(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Toggle excludeTopology between true and false, restart pod, verify behavior changes.
 
@@ -941,7 +941,7 @@ def test_exclude_topology_toggle(gpu_cluster, images, environment, chart_on_clus
 # ---------- Test 10: Validate vNIC detected in cluster ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_validate_vnic_detected(gpu_cluster, images, environment, chart_on_cluster):
+def test_validate_vnic_detected(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Validate that amd.com/nic resource is registered on vNIC (VF/VM) nodes.
 
@@ -1002,7 +1002,7 @@ def test_validate_vnic_detected(gpu_cluster, images, environment, chart_on_clust
 
 @pytest.mark.xfail(reason="Known issue: DP Allocate() returns Available=0 via ME gRPC - product bug under investigation")
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_create_workload_pf(gpu_cluster, images, environment, chart_on_cluster):
+def test_create_workload_pf(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Create a workload pod that requests amd.com/nic on a NIC (PF/bare metal) node.
 
@@ -1132,7 +1132,7 @@ def test_create_workload_pf(gpu_cluster, images, environment, chart_on_cluster):
 
 @pytest.mark.xfail(reason="Known issue: DP Allocate() returns Available=0 via ME gRPC - product bug under investigation")
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_create_workload_vf(gpu_cluster, images, environment, chart_on_cluster):
+def test_create_workload_vf(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Create a workload pod that requests amd.com/nic on a vNIC (VF/VM) node.
 
@@ -1245,7 +1245,7 @@ def test_create_workload_vf(gpu_cluster, images, environment, chart_on_cluster):
     "and verify the tarball contents, not query the K8s API directly."
 ))
 @pytest.mark.timeout(TEST_TIMEOUT)
-def test_tech_support_includes_dp_standalone_pod(gpu_cluster, images, environment, chart_on_cluster):
+def test_tech_support_includes_dp_standalone_pod(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Collect tech support and verify it includes DP standalone pod information.
 
@@ -1325,7 +1325,7 @@ def test_tech_support_includes_dp_standalone_pod(gpu_cluster, images, environmen
 # ---------- Test 14: Upgrade using OnDelete strategy - BM and VM ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT * 2)
-def test_helm_upgrade_ondelete_strategy(gpu_cluster, images, environment, chart_on_cluster):
+def test_helm_upgrade_ondelete_strategy(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Upgrade DP with updateStrategy.type=OnDelete and verify behavior on
     NIC (bare metal/PF) and vNIC (VM/VF) nodes.
@@ -1504,7 +1504,7 @@ def test_helm_upgrade_ondelete_strategy(gpu_cluster, images, environment, chart_
 # ---------- Test 15: Upgrade using RollingUpdate strategy - BM and VM ----------
 
 @pytest.mark.timeout(TEST_TIMEOUT * 2)
-def test_helm_upgrade_rollingupdate_strategy(gpu_cluster, images, environment, chart_on_cluster):
+def test_helm_upgrade_rollingupdate_strategy(gpu_cluster, images, environment, dp_repo, chart_on_cluster):
     """
     Upgrade DP with updateStrategy.type=RollingUpdate and verify behavior on
     NIC (bare metal/PF) and vNIC (VM/VF) nodes.

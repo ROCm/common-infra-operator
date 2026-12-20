@@ -169,6 +169,7 @@ def discover_gim_node(node) -> GimNode:
 # ---------------------------------------------------------------------------
 
 import re as _re
+from lib import rocm_util
 
 # Common candidate locations for GIM-installed amd-smi.
 _AMD_SMI_CANDIDATES = [
@@ -183,8 +184,9 @@ def find_amd_smi(node) -> str | None:
     """
     Return the absolute path to amd-smi on *node*, or None if not found.
 
-    Tries 'which amd-smi' first, then falls back to a set of known install
-    locations.  Does NOT assume amd-smi is in PATH.
+    Tries 'which amd-smi' first, then a set of known install locations, then
+    ROCM_PATH from /etc/rocm_metadata.conf.
+    Does NOT assume amd-smi is in PATH.
     """
     rc, out, _ = node.run_command("which amd-smi")
     if rc == 0 and out.strip():
@@ -196,6 +198,15 @@ def find_amd_smi(node) -> str | None:
         rc, _, _ = node.run_command(f"test -x {candidate}")
         if rc == 0:
             Logger.info(f"amd-smi found at: {candidate}")
+            return candidate
+
+    # Fall back to ROCM_PATH recorded in /etc/rocm_metadata.conf
+    rc, conf, _ = node.run_command(f"cat {rocm_util.ROCM_METADATA_FILE}")
+    candidate = rocm_util.amd_smi_from_rocm_metadata(conf) if rc == 0 else None
+    if candidate:
+        rc, _, _ = node.run_command(f"test -x {candidate}")
+        if rc == 0:
+            Logger.info(f"amd-smi found via rocm_metadata.conf: {candidate}")
             return candidate
 
     Logger.warning("amd-smi not found on hypervisor node")
