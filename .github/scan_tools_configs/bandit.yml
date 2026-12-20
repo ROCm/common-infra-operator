@@ -20,6 +20,9 @@
 #
 #   3. `exclude_dirs:` below for paths Bandit should not scan.
 
+# B101: assert is standard pytest idiom; disabling repo-wide.
+skips: [B101]
+
 # Environment and generated-output exclusions support local scans; these
 # paths are absent from clean CI checkouts.
 exclude_dirs:
