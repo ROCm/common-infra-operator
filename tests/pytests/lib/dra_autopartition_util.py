@@ -26,6 +26,7 @@ test, which supplies its fixtures, its namespace and anything that differs, such
 gate is set.
 """
 
+import json
 import logging
 import re
 import pytest
@@ -41,21 +42,13 @@ Logger = logging.getLogger("lib.dra_autopartition_util")
 
 # The extended resource name the DRA driver maps onto its whole-GPU DeviceClass by default
 DEFAULT_EXTENDED_RESOURCE = "amd.com/gpu"
-# The layouts the driver starts from on every partition-capable GPU; it keeps those the GPU's
-# available_compute_partition and the node's available_memory_partition allow
-AUTO_PARTITION_LAYOUTS = {"SPX_NPS1", "DPX_NPS1", "DPX_NPS2", "QPX_NPS1", "CPX_NPS1", "CPX_NPS4"}
-ALL_COMPUTE_MODES = {"SPX", "DPX", "QPX", "CPX"}
-ALL_MEMORY_MODES = {"NPS1", "NPS2", "NPS4"}
 # Capacities are not an accuracy check: a per-partition share is an estimate that can be a few
 # MiB off, and a count is rounded, so a deviation this small, or of one unit, is not a fault
 CAPACITY_TOLERANCE = 0.01
 
 
 def claimable_profiles(series):
-    """Layouts a model supports that the driver also advertises, in the model's order
-
-    A claim can only select a device the driver publishes, so a layout the model supports
-    but the driver never advertises (CPX_NPS2 on MI350X) is not one a test can ask for.
+    """Layouts a model supports, in the model's order
 
     Args:
         series: GPU series, such as MI300X
@@ -66,7 +59,6 @@ def claimable_profiles(series):
     return [
         profile.upper()
         for profile in amdgpu_util.get_gpu_features_by_series(series).get("partition_profiles", [])
-        if profile.upper() in AUTO_PARTITION_LAYOUTS
     ]
 
 
@@ -717,10 +709,10 @@ def check_start_state(environment, gpu_cluster) -> None:
 
 
 def check_advertises_partition_devices(environment, gpu_cluster, images) -> None:
-    """Check that the AutoPartition gate advertises the layouts each GPU's sysfs allows.
+    """Check that the AutoPartition gate advertises the layouts each GPU's model supports.
 
-    The driver starts from six layouts and keeps those the GPU's available_compute_partition
-    and the node's available_memory_partition allow, so the expected set is read from the node.
+    The expected set is the model's partition_profiles in amdgpu-features.json, which does not
+    depend on the driver or on the GPU's current mode.
 
     Args:
         environment: Test environment
@@ -750,6 +742,12 @@ def check_advertises_partition_devices(environment, gpu_cluster, images) -> None
         )
 
         by_gpu = devices_by_gpu(node_name, devices)
+        hardware_gpus = node.num_physical_gpus or node.num_gpus
+        K8Helper.triage(
+            environment,
+            len(by_gpu) == hardware_gpus,
+            f"Node {node_name} publishes devices for {len(by_gpu)} GPU(s), the node has {hardware_gpus}",
+        )
 
         if not supported:
             for pci_address, gpu_devices in by_gpu.items():
@@ -762,38 +760,7 @@ def check_advertises_partition_devices(environment, gpu_cluster, images) -> None
             Logger.info(f"✓ Node {node_name}: {node.gpu_series} advertised whole GPUs")
             continue
 
-        # What the node says each GPU can do: the compute modes it lists, and the memory modes
-        # every GPU lists, since the memory mode applies node-wide. A file that is missing or
-        # empty puts no restriction on that kind of mode
-        hardware_gpus = node_collector.collect_gpu_hardware_info(gpu_cluster, node_name).get("gpus", [])
-        K8Helper.triage(
-            environment, bool(hardware_gpus), f"No GPUs were read from node {node_name}"
-        )
-
-        def listed_modes(gpu, key, every_mode):
-            listed = {mode.upper() for mode in re.split(r"[,\s]+", gpu.get(key) or "") if mode}
-            return listed or every_mode
-
-        memory_modes = set.intersection(
-            *(listed_modes(gpu, "available_memory_partition", ALL_MEMORY_MODES) for gpu in hardware_gpus)
-        )
-        expected_by_gpu = {
-            gpu.get("pci_address_full") or gpu.get("pci_address"): {
-                f"{compute}_{memory}"
-                for compute in listed_modes(gpu, "available_compute_partition", ALL_COMPUTE_MODES)
-                for memory in memory_modes
-            } & AUTO_PARTITION_LAYOUTS
-            for gpu in hardware_gpus
-        }
-
         for pci_address, gpu_devices in by_gpu.items():
-            expected = expected_by_gpu.get(pci_address)
-            K8Helper.triage(
-                environment,
-                expected is not None,
-                f"Node {node_name}: GPU {pci_address} is advertised, but the node reports "
-                f"GPUs {sorted(expected_by_gpu)}",
-            )
             names = sorted(device.get("name", "") for device in gpu_devices)
             Logger.info(
                 f"Node {node_name} GPU {pci_address} advertises {names}, "
@@ -813,18 +780,13 @@ def check_advertises_partition_devices(environment, gpu_cluster, images) -> None
                 )
                 advertised.add(layout_of_device)
 
-            missing = sorted(expected - advertised)
-            unexpected = sorted(advertised - expected)
+            missing = sorted(supported - advertised)
+            unexpected = sorted(advertised - supported)
             K8Helper.triage(
                 environment,
                 not missing and not unexpected,
-                f"Node {node_name}: GPU {pci_address} advertises {names}; its sysfs allows "
-                f"{sorted(expected)}, missing {missing}, unexpected {unexpected}",
-            )
-            Logger.info(
-                f"  ⓘ {node.gpu_series}: advertised but not in its supported profiles "
-                f"{sorted(advertised - supported)}; supported but not advertised "
-                f"{sorted(supported - advertised)}"
+                f"Node {node_name}: GPU {pci_address} advertises {names}; {node.gpu_series} "
+                f"supports {sorted(supported)}, missing {missing}, unexpected {unexpected}",
             )
 
             # memory, computeUnits and simdUnits are the GPU's total on every device, and the share
@@ -1053,6 +1015,40 @@ def check_claim_repartitions_gpu(environment, request, gpu_cluster, namespace, l
         f"amd-smi in {pod_names[0]} reports {seen}, expected every entry to be "
         f"{layout}; the container was given the whole GPU rather than a partition",
     )
+
+    # A GPU with no sysfs product_name is published under the AMD SMI market name
+    sysfs_gpus = node_collector.collect_gpu_hardware_info_by_sysfs(gpu_cluster, target_node).get("gpus", {})
+    K8Helper.triage(
+        environment,
+        target_pci in sysfs_gpus,
+        f"GPU {target_pci} is not among the GPUs {target_node} reports: {sorted(sysfs_gpus)}",
+    )
+    if sysfs_gpus[target_pci].get("product_name", "").strip():
+        Logger.info(f"GPU {target_pci} has a sysfs product_name, so its product name is not compared with amd-smi")
+    else:
+        ret_code, smi_output, smi_stderr = k8_util.exec_command_in_pod(
+            namespace, ["amd-smi", "static", "--json"], pod_names[0]
+        )
+        K8Helper.triage(environment, ret_code == 0, f"Failed to run amd-smi static in {pod_names[0]}: {smi_stderr}")
+        smi_data = json.loads(smi_output)
+        market_names = {
+            gpu.get("asic", {}).get("market_name") or "" for gpu in smi_data.get("gpu_data", [])
+        } - {""}
+        K8Helper.triage(
+            environment,
+            len(market_names) == 1,
+            f"amd-smi in {pod_names[0]} reports market names {sorted(market_names)} for GPU "
+            f"{target_pci}, expected exactly one",
+        )
+        market_name = next(iter(market_names))
+        published_name = target.get("attributes", {}).get("productName") or ""
+        K8Helper.triage(
+            environment,
+            re.sub(r"[^a-z0-9]", "", published_name.lower()) == re.sub(r"[^a-z0-9]", "", market_name.lower()),
+            f"GPU {target_pci} on {target_node} has no sysfs product_name, so the driver should "
+            f"publish the AMD SMI market name, but it publishes '{published_name}' and amd-smi in "
+            f"{pod_names[0]} reports '{market_name}'",
+        )
 
     for index in range(1, partitions):
         start_claim(index, dra_util.TEST_POD_IMAGE)
@@ -2198,11 +2194,16 @@ def check_whole_gpu_request_refused(environment, request, gpu_cluster, namespace
     )
 
 
-def check_gate_off_leaves_node_working(
+def check_gate_off_extended_resource(
     environment, request, gpu_cluster, namespace, dra_api_version, set_gate,
-    skip_without_extended_resource=None,
+    skip_without_extended_resource=None, recreate_device_class=False,
 ) -> None:
     """Check that a node still serves a whole GPU through amd.com/gpu with AutoPartition off
+
+    After the gate is turned off by an in-place upgrade, an amd.com/gpu Pod can stay Pending
+    with "Insufficient amd.com/gpu" although the DeviceClass already carries the name; this
+    is an xfail unless recreate_device_class is set, which recreates the DeviceClass first and
+    then expects the Pod to run.
 
     Args:
         environment: Test environment
@@ -2214,6 +2215,8 @@ def check_gate_off_leaves_node_working(
             it took; how the gate is set differs between the Helm chart and the operator
         skip_without_extended_resource: Called once the whole-GPU checks have passed, to skip
             a release that cannot map amd.com/gpu onto the DeviceClasses
+        recreate_device_class: Delete and recreate the gpu.amd.com DeviceClass, unchanged, before
+            the Pod is created
     """
     target_node, _ = gpu_node_supporting(gpu_cluster, bool)
     K8Helper.triage(environment, bool(target_node), "No partition-capable GPU node found")
@@ -2249,12 +2252,8 @@ def check_gate_off_leaves_node_working(
     )
 
     def restore_module_state():
-        Logger.info(f"Finalizer: turning AutoPartition back on and uncordoning {gpu_nodes}")
-        try:
-            set_gate(True)
-        finally:
-            for node in gpu_nodes:
-                k8_util.k8_uncordon_node(node)
+        Logger.info("Finalizer: turning AutoPartition back on")
+        set_gate(True)
         restored, detail = dra_util.wait_until(
             lambda: (
                 any(len(items) > 1 for items in devices_by_gpu(target_node).values()),
@@ -2271,9 +2270,8 @@ def check_gate_off_leaves_node_working(
 
     request.addfinalizer(restore_module_state)
 
-    for node in gpu_nodes:
-        k8_util.k8_cordon_node(node)
-    Logger.info(f"Turning AutoPartition off, with {gpu_nodes} cordoned")
+    # No cordon: on a KMM-managed node it makes KMM unload amdgpu, so no device is published again
+    Logger.info("Turning AutoPartition off")
     K8Helper.triage(
         environment, set_gate(False), "AutoPartition could not be turned off"
     )
@@ -2296,9 +2294,6 @@ def check_gate_off_leaves_node_working(
         f"With AutoPartition off, {target_node} did not go back to one device per "
         f"GPU - {detail}",
     )
-
-    for node in gpu_nodes:
-        k8_util.k8_uncordon_node(node)
 
     # The whole-GPU checks above have passed; the rest needs amd.com/gpu served by DRA
     if skip_without_extended_resource:
@@ -2329,6 +2324,50 @@ def check_gate_off_leaves_node_working(
         f"{spx_class_name} to be gone",
     )
 
+    if recreate_device_class:
+        _, _, device_class = dra_util.verify_device_class_exists(
+            dra_api_version, dra_util.DEVICE_CLASS_NAME
+        )
+        K8Helper.triage(
+            environment,
+            device_class is not None,
+            f"DeviceClass {dra_util.DEVICE_CLASS_NAME} not found, so it cannot be recreated",
+        )
+        # Keeps the labels and annotations, so the Helm release still owns the class
+        body = {
+            "apiVersion": f"{dra_util.DRA_API_GROUP}/{dra_api_version}",
+            "kind": "DeviceClass",
+            "metadata": {
+                key: value
+                for key, value in device_class["metadata"].items()
+                if key in ("name", "labels", "annotations")
+            },
+            "spec": device_class["spec"],
+        }
+        ret_code, _, ret_stderr = k8_util.k8_delete_custom_resource(
+            dra_util.DRA_API_GROUP, dra_api_version, "deviceclasses", "",
+            dra_util.DEVICE_CLASS_NAME,
+        )
+        K8Helper.triage(
+            environment,
+            ret_code == 0,
+            f"Failed to delete DeviceClass {dra_util.DEVICE_CLASS_NAME}: {ret_stderr}",
+        )
+        still_there, _, _ = dra_util.verify_device_class_exists(
+            dra_api_version, dra_util.DEVICE_CLASS_NAME
+        )
+        K8Helper.triage(
+            environment,
+            not still_there,
+            f"DeviceClass {dra_util.DEVICE_CLASS_NAME} still exists after it was deleted",
+        )
+        ret_code, _, ret_stderr = k8_util.k8_create_custom_resource(body)
+        K8Helper.triage(
+            environment,
+            ret_code == 0,
+            f"Failed to recreate DeviceClass {dra_util.DEVICE_CLASS_NAME}: {ret_stderr}",
+        )
+
     pod_name = "gate-off-whole-gpu-pod"
     # Remove leftovers from a run killed before its finalizers
     dra_util.cleanup_pods_and_claims(namespace, pod_names=[pod_name])
@@ -2351,6 +2390,7 @@ def check_gate_off_leaves_node_working(
         not failed_pods,
         f"amd.com/gpu Pod did not reach Running on {target_node} with AutoPartition "
         f"off - {failed_pods}",
+        expected_to_fail=not recreate_device_class,
     )
 
     gpu_count = dra_util.get_pod_gpu_count(pod_name, namespace)

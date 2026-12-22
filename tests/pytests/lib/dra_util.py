@@ -2263,8 +2263,7 @@ def validate_device_id_match(node_name, pci_addr, hw_gpu, dra_gpu):
 def validate_product_name_match(node_name, pci_addr, hw_gpu, dra_gpu):
     """Validate product name matches between hardware and DRA
 
-    Product name may be empty if firmware/driver doesn't populate it.
-    Mismatch is treated as a warning, not an error.
+    An empty hardware name is not compared: the driver then publishes the AMD SMI market name.
 
     Args:
         node_name: Name of the node
@@ -2273,10 +2272,18 @@ def validate_product_name_match(node_name, pci_addr, hw_gpu, dra_gpu):
         dra_gpu: DRA GPU device dict
 
     Returns:
-        None: Always returns None (warnings only, no errors)
+        str or None: An error message when the names differ, or when DRA publishes none for a
+        GPU sysfs names; None otherwise
     """
     hw_product = hw_gpu.get("product_name", "")
     dra_product = dra_gpu["attributes"].get("productName", "")
+
+    if not hw_product and dra_product:
+        Logger.info(
+            f"  ⓘ Node {node_name}, PCI {pci_addr}: sysfs product_name is empty for this GPU, "
+            f"DRA publishes '{dra_product}'"
+        )
+        return None
 
     if hw_product and not dra_product:
         msg = (

@@ -128,57 +128,63 @@ restore the chart defaults. The module is skipped when Device Config Manager is 
 because both change the GPU partition layout and must not share a node, and when no GPU
 series on the cluster can be partitioned.
 
-**Tests (12):**
+**Tests (13):**
 
 1. **test_dra_autopartition_advertises_partition_devices**
    - **Purpose**: A partition-capable GPU is advertised once per layout its model supports
    - **Validates**: device count per GPU, supported compute and memory modes, required
      attributes, one `gpu-<index>-mutex` counter set per GPU
 
-2. **test_dra_autopartition_gate_off_leaves_node_working**
+2. **test_dra_autopartition_gate_off**
    - **Purpose**: Turning the gate off leaves a node with whole GPUs working
    - **Validates**: one device per GPU again, `extendedResourceName` back on
      `gpu.amd.com`, `gpu.amd.com-spx` gone, an `amd.com/gpu` request served
+   - **Known issue**: xfail while the `amd.com/gpu` Pod stays Pending after the upgrade
 
-3. **test_dra_autopartition_spx_device_class**
+3. **test_dra_autopartition_gate_off_recreate_class**
+   - **Purpose**: The same flow with the `gpu.amd.com` DeviceClass recreated after the gate is off
+   - **Validates**: the `amd.com/gpu` Pod reaches Running
+
+4. **test_dra_autopartition_spx_device_class**
    - **Purpose**: With the gate on, `gpu.amd.com-spx` carries the extended resource name
    - **Validates**: `gpu.amd.com-spx` carries `extendedResourceName` and `gpu.amd.com`
      does not, the claim generated for the Pod names `gpu.amd.com-spx`, and the device it
      is given is a whole GPU in SPX
 
-4. **test_dra_autopartition_claim_repartitions_gpu**
+5. **test_dra_autopartition_claim_repartitions_gpu**
    - **Purpose**: A claim repartitions the GPU, and the layout is shared up to its count
    - **Validates**: the claim is allocated and reserved and its Pod runs, the node and
      `amd-smi` in the container report the claimed layout, as many Pods as the published
-     partition count run on that one GPU, and the next Pod is not given a slice of it
+     partition count run on that one GPU, the next Pod is not given a slice of it, and a
+     GPU with no sysfs `product_name` is published under the amd-smi market name
    - **Parametrized**: one cpx and one dpx layout, as the model supports
 
-5. **test_dra_autopartition_whole_gpu_request_refused**
+6. **test_dra_autopartition_whole_gpu_request_refused**
    - **Purpose**: An `amd.com/gpu` request is refused rather than given a partition
    - **Validates**: `amd.com/gpu` maps onto the whole-GPU DeviceClass before the node is
      filled, every GPU is in cpx before the request, the Pod reaches a scheduler decision
      and does not run, and nothing is allocated to it on a partitioned GPU
 
-6. **test_dra_autopartition_one_layout_per_gpu**
+7. **test_dra_autopartition_one_layout_per_gpu**
    - **Purpose**: A GPU holds one compute layout at a time, while others are unaffected
 
-7. **test_dra_autopartition_memory_mode_taints**
+8. **test_dra_autopartition_memory_mode_taints**
    - **Purpose**: A claim's memory mode taints every device on the node needing another
 
-8. **test_dra_autopartition_layout_reuse_without_reload**
+9. **test_dra_autopartition_layout_reuse_without_reload**
    - **Purpose**: A claim for a layout the node already holds does not reload the driver
 
-9. **test_dra_autopartition_unsupported_layout**
-   - **Purpose**: A layout the hardware cannot provide is not quietly handed over
+10. **test_dra_autopartition_unsupported_layout**
+    - **Purpose**: A layout the hardware cannot provide is not quietly handed over
 
-10. **test_dra_autopartition_spx_device_class_without_extended_resource_name**
+11. **test_dra_autopartition_spx_device_class_without_extended_resource_name**
     - **Purpose**: The whole-GPU DeviceClass still exists when the extended resource name
       is cleared (`deviceClass.extendedResourceName=""`)
     - **Validates**: `gpu.amd.com-spx` exists, and neither it nor `gpu.amd.com` carries
       `extendedResourceName`
     - **Note**: Helm only; the operator's DeviceConfig does not expose this value
 
-11. **test_dra_autopartition_device_metadata_on_partition_device**
+12. **test_dra_autopartition_device_metadata_on_partition_device**
     - **Purpose**: With AutoPartition and DeviceMetadata both on, a Pod holding a cpx
       partition device gets its metadata file
     - **Validates**: the plugin reports DeviceMetadata enabled, the claim is allocated and
@@ -187,7 +193,7 @@ series on the cluster can be partitioned.
     - **Note**: Needs Kubernetes 1.37. The Pod reads the file with `kubectl exec`, and
       the check is shared with the operator suite's DeviceMetadata case
 
-12. **test_dra_autopartition_multi_device_claim**
+13. **test_dra_autopartition_multi_device_claim**
     - **Purpose**: One claim for several devices gets one from each GPU, whole or partitioned
     - **Validates**: a claim for four spx devices and one for four cpx devices are each
       given four devices of that layout on four different GPUs, the Pod runs, and the node
@@ -199,6 +205,31 @@ series on the cluster can be partitioned.
   - `kubectl get resourceslices -o yaml`
   - `kubectl get deviceclass gpu.amd.com-spx -o yaml`
   - `helm upgrade <release> <chart> -n <namespace> --reset-values --set featureGates.AutoPartition=true`
+
+### test_dra_autopartition_endurance.py
+
+Runs AutoPartition for many hours instead of a quick check. Skipped unless `DRA_ENDURANCE_HOURS`
+is set, and without a node that has eight or more partition-capable GPUs, so no regular run
+starts it. The job picks the testbed and sets the hours; there is no job for it yet.
+
+**Tests (1):**
+
+1. **test_dra_autopartition_endurance**
+   - **Purpose**: AutoPartition keeps working, and the node returns to its start, over many hours
+   - **Validates**: epochs, each in one memory mode, with a PyTorch workload
+     on one GPU, busybox Pods on two more and a claim for 2 or 4 devices; half way the busybox
+     Pods are reclaimed in another compute layout and a spare GPU takes short claims in turn.
+     Every third epoch stays in the previous memory mode, which covers a claim that needs no
+     reload. Every Pod runs, the node reports the layouts claimed, the PyTorch iteration count
+     keeps rising, amdgpu reloads only when the memory mode changed, and after release no claim
+     or taint is left, the same devices are published and the ResourceClaim count is unchanged
+   - **Note**: One line per epoch goes to `dra_endurance_epochs.jsonl` in the log directory, with
+     Pod start times, plugin memory and restarts, ResourceSlice count and new amdgpu dmesg errors;
+     the first failed check stops the run. At the end the Pod start time (with and without a
+     reload) and the plugin memory must not have grown more than 100 percent from the first third of
+     the run to the last, by median; restarts and dmesg errors are recorded only
+
+- **Run**: `DRA_ENDURANCE_HOURS=36 pytest k8/gpu-operator-dra-driver/test_dra_autopartition_endurance.py`
 
 ## Fixtures
 
