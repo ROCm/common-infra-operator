@@ -441,7 +441,8 @@ def k8_create_custom_resource(cr_spec : dict) -> (int, str, str):
     custom_objects_api = client.CustomObjectsApi()
     # Read cr_file and derive: group, version, plural and name
     group, version = cr_spec['apiVersion'].split('/')
-    plural = cr_spec['kind'].lower() + 's'
+    kind = cr_spec['kind'].lower()
+    plural = kind + ('es' if kind.endswith('s') else 's')
     try:
         if 'namespace' in cr_spec['metadata']:
             namespace = cr_spec['metadata']['namespace'] # TODO: If namespace is not defined, then use different/default API
