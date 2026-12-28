@@ -206,31 +206,6 @@ series on the cluster can be partitioned.
   - `kubectl get deviceclass gpu.amd.com-spx -o yaml`
   - `helm upgrade <release> <chart> -n <namespace> --reset-values --set featureGates.AutoPartition=true`
 
-### test_dra_autopartition_endurance.py
-
-Runs AutoPartition for many hours instead of a quick check. Skipped unless `DRA_ENDURANCE_HOURS`
-is set, and without a node that has eight or more partition-capable GPUs, so no regular run
-starts it. The job picks the testbed and sets the hours; there is no job for it yet.
-
-**Tests (1):**
-
-1. **test_dra_autopartition_endurance**
-   - **Purpose**: AutoPartition keeps working, and the node returns to its start, over many hours
-   - **Validates**: epochs, each in one memory mode, with a PyTorch workload
-     on one GPU, busybox Pods on two more and a claim for 2 or 4 devices; half way the busybox
-     Pods are reclaimed in another compute layout and a spare GPU takes short claims in turn.
-     Every third epoch stays in the previous memory mode, which covers a claim that needs no
-     reload. Every Pod runs, the node reports the layouts claimed, the PyTorch iteration count
-     keeps rising, amdgpu reloads only when the memory mode changed, and after release no claim
-     or taint is left, the same devices are published and the ResourceClaim count is unchanged
-   - **Note**: One line per epoch goes to `dra_endurance_epochs.jsonl` in the log directory, with
-     Pod start times, plugin memory and restarts, ResourceSlice count and new amdgpu dmesg errors;
-     the first failed check stops the run. At the end the Pod start time (with and without a
-     reload) and the plugin memory must not have grown more than 100 percent from the first third of
-     the run to the last, by median; restarts and dmesg errors are recorded only
-
-- **Run**: `DRA_ENDURANCE_HOURS=36 pytest k8/gpu-operator-dra-driver/test_dra_autopartition_endurance.py`
-
 ## Fixtures
 
 ### Session-Scoped Fixtures
