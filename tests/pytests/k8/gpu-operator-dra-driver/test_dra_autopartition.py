@@ -176,17 +176,15 @@ def start_state(autopartition_install, gpu_cluster, environment):
 def test_dra_autopartition_advertises_partition_devices(
     autopartition_install, gpu_cluster, environment, images
 ):
-    """Test that the AutoPartition gate advertises the layouts each GPU's sysfs allows.
+    """Test that the AutoPartition gate advertises the layouts each GPU's model supports.
 
     A partition-capable GPU is advertised once per compute-and-memory combination, instead
-    of once as a whole GPU. The driver starts from six layouts and keeps those the GPU's
-    available_compute_partition and the node's available_memory_partition allow, so the
-    expected set is read from the node. The model's supported list is only logged.
+    of once as a whole GPU. The expected set is the model's partition_profiles in
+    amdgpu-features.json.
 
     Validates:
-        - A partition-capable GPU advertises exactly the layouts its sysfs allows, out of
-          SPX_NPS1, DPX_NPS1, DPX_NPS2, QPX_NPS1, CPX_NPS1 and CPX_NPS4; any missing or
-          unexpected layout is named
+        - A partition-capable GPU advertises exactly the layouts its model supports; any
+          missing or unexpected layout is named
         - A GPU that cannot be partitioned advertises exactly one device
         - Each device carries the attributes an AutoPartition device must publish
         - Every device's capacity value is the GPU's total, and its requestPolicy.default is
@@ -206,7 +204,7 @@ def test_dra_autopartition_advertises_partition_devices(
     autopartition_util.check_advertises_partition_devices(environment, gpu_cluster, images)
 
 
-def test_dra_autopartition_gate_off_leaves_node_working(
+def test_dra_autopartition_gate_off(
     request, autopartition_install, gpu_cluster, dra_driver_namespace, environment,
     dra_api_version
 ):
@@ -214,9 +212,8 @@ def test_dra_autopartition_gate_off_leaves_node_working(
 
     Turning the gate off reloads the driver, which republishes whatever state it
     finds. A node left in a partitioned layout is skipped: what the slice publishes for it
-    is an open question, so no test covers it yet. Every GPU node
-    is cordoned first: the gate is a chart value, so the upgrade restarts the plugin
-    on all of them, not only the node being read.
+    is an open question, so no test covers it yet. The gate is a chart value, so the
+    upgrade restarts the plugin on every GPU node, not only the node being read.
 
     Validates:
         - No claim in the cluster is allocated on any GPU node when the gate changes
@@ -227,7 +224,7 @@ def test_dra_autopartition_gate_off_leaves_node_working(
 
     Fixtures:
         autopartition_install: Applies the gate, and set_gate turns it off again here
-        gpu_cluster: Testbed node list, used to cordon every GPU node
+        gpu_cluster: Testbed node list, used to find the GPU nodes
         dra_driver_namespace: Namespace the driver and the test Pod run in
         dra_api_version: DRA API version, for reading the DeviceClasses
 
@@ -237,14 +234,54 @@ def test_dra_autopartition_gate_off_leaves_node_working(
         kubectl get pods -n <namespace> --field-selector spec.nodeName=<node>
 
     Expected outcome:
+        The node serves whole GPUs through amd.com/gpu again, with no Pod left Failed. An
+        amd.com/gpu Pod that stays Pending after the upgrade is an xfail, a possible Kubernetes
+        bug that is not confirmed.
+    """
+    def set_gate(enabled):
+        applied, _ = autopartition_install.set_gate({GATE_VALUE_KEY: "true"} if enabled else {})
+        return applied
+
+    autopartition_util.check_gate_off_extended_resource(
+        environment, request, gpu_cluster, dra_driver_namespace, dra_api_version, set_gate
+    )
+
+
+def test_dra_autopartition_gate_off_recreate_class(
+    request, autopartition_install, gpu_cluster, dra_driver_namespace, environment,
+    dra_api_version
+):
+    """Test a node serves amd.com/gpu after the gate is turned off and the DeviceClass recreated.
+
+    Same flow as test_dra_autopartition_gate_off, which is an xfail
+    because the Pod stays Pending after the in-place upgrade. Here the gpu.amd.com
+    DeviceClass is deleted and recreated unchanged once the gate is off, the recovery that
+    made the Pod start.
+
+    Validates:
+        - Everything test_dra_autopartition_gate_off validates
+        - With the DeviceClass recreated, the amd.com/gpu Pod reaches Running and sees one GPU
+
+    Fixtures:
+        autopartition_install: Applies the gate, and set_gate turns it off again here
+        gpu_cluster: Testbed node list, used to find the GPU nodes
+        dra_driver_namespace: Namespace the driver and the test Pod run in
+        dra_api_version: DRA API version, for reading and recreating the DeviceClasses
+
+    kubectl equivalents:
+        kubectl get deviceclass gpu.amd.com -o yaml
+        kubectl delete deviceclass gpu.amd.com
+
+    Expected outcome:
         The node serves whole GPUs through amd.com/gpu again, with no Pod left Failed
     """
     def set_gate(enabled):
         applied, _ = autopartition_install.set_gate({GATE_VALUE_KEY: "true"} if enabled else {})
         return applied
 
-    autopartition_util.check_gate_off_leaves_node_working(
-        environment, request, gpu_cluster, dra_driver_namespace, dra_api_version, set_gate
+    autopartition_util.check_gate_off_extended_resource(
+        environment, request, gpu_cluster, dra_driver_namespace, dra_api_version, set_gate,
+        recreate_device_class=True,
     )
 
 
@@ -294,6 +331,7 @@ def test_dra_autopartition_claim_repartitions_gpu(
         - amd-smi inside the container reports the same layout
         - As many Pods as the published partition count run on that one GPU
         - The next Pod is not given a slice of it
+        - A GPU with no sysfs product_name is published under the amd-smi market name
 
     Fixtures:
         layout: Compute layout under test, one per compute mode the model supports
